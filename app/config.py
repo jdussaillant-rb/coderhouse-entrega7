@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 from langchain_core.embeddings import Embeddings
@@ -108,6 +109,14 @@ def _nombre_variable(campo: str) -> str:
         if nombre == campo:
             return variable
     return campo
+
+
+def url_sin_credenciales(url: str) -> str:
+    """La URL para mostrar en logs: ``redis://:clave@host:6379/0`` -> ``redis://***@host:6379/0``."""
+    partes = urlsplit(url)
+    if "@" not in partes.netloc:
+        return url
+    return urlunsplit(partes._replace(netloc="***@" + partes.netloc.rsplit("@", 1)[1]))
 
 
 def exigir_variable(nombre: str) -> str:

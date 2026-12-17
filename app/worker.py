@@ -33,7 +33,14 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.base_conocimiento import BaseConocimiento, SinDocumentosError
-from app.config import ConfiguracionInvalidaError, FaltaVariableError, Settings, crear_embeddings, crear_llm
+from app.config import (
+    ConfiguracionInvalidaError,
+    FaltaVariableError,
+    Settings,
+    crear_embeddings,
+    crear_llm,
+    url_sin_credenciales,
+)
 from app.errores import describir_error
 from app.graph import Ejecucion, Grafo, construir_grafo, ejecutar, limite_de_pasos, reanudar, retomar
 from app.hitl import DecisionHumana, RegistroCreditosRedis
@@ -131,7 +138,7 @@ async def correr_worker(settings: Settings, parar: asyncio.Event) -> None:
             recuperados = await almacen.recuperar_huerfanos()
             if recuperados:
                 logger.info("Recuperados %d mensajes que quedaron a medio procesar.", recuperados)
-            logger.info("Worker listo: %d consumidores sobre %s", settings.worker_concurrencia, settings.redis_url)
+            logger.info("Worker listo: %d consumidores sobre %s", settings.worker_concurrencia, url_sin_credenciales(settings.redis_url))
             await asyncio.gather(*(consumir(almacen, grafo, settings, parar) for _ in range(settings.worker_concurrencia)))
     finally:
         await redis.aclose()

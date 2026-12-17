@@ -5,7 +5,14 @@ from pathlib import Path
 import pytest
 
 from app import config
-from app.config import ConfiguracionInvalidaError, FaltaVariableError, Settings, crear_embeddings, crear_llm
+from app.config import (
+    ConfiguracionInvalidaError,
+    FaltaVariableError,
+    Settings,
+    crear_embeddings,
+    crear_llm,
+    url_sin_credenciales,
+)
 
 ENV_EXAMPLE = Path(__file__).resolve().parent.parent / ".env.example"
 
@@ -98,3 +105,9 @@ def test_env_example_anuncia_los_defaults_reales() -> None:
         valor = getattr(s, campo)
         anunciado = f"{int(valor)}" if isinstance(valor, float) and valor.is_integer() else str(valor)
         assert f"(default: {anunciado})" in texto, campo
+
+
+def test_url_sin_credenciales() -> None:
+    assert url_sin_credenciales("redis://:secreta@redis:6379/0") == "redis://***@redis:6379/0"
+    assert url_sin_credenciales("rediss://user:pw@host:6380/1") == "rediss://***@host:6380/1"
+    assert url_sin_credenciales("redis://localhost:6379/0") == "redis://localhost:6379/0"
