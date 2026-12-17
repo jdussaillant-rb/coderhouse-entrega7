@@ -83,7 +83,12 @@ def _falla_con(error: Exception) -> Callable[[], AIMessage]:
     ],
 )
 async def test_excepcion_pasa_a_failed_sin_traceback(
-    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, modelo: ModeloPorRol, mensaje: str
+    almacen: AlmacenTrabajos,
+    base: BaseConocimiento,
+    settings: Settings,
+    modelo: ModeloPorRol,
+    mensaje: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     grafo = armar(modelo, base, settings, almacen, InMemorySaver())
     trabajo = await almacen.crear("Hola")
@@ -94,6 +99,9 @@ async def test_excepcion_pasa_a_failed_sin_traceback(
     assert final.error is not None and final.error.startswith(mensaje)
     assert "Traceback" not in final.error and "\n" not in final.error
     assert await almacen.redis.llen(PROCESANDO) == 0  # el mensaje se confirma igual
+    # En el log del worker: un error de OpenAI va en una línea; un bug, con su traceback.
+    registro = next(r for r in caplog.records if r.name == "worker" and "falló" in r.getMessage())
+    assert (registro.exc_info is None) == mensaje.startswith("OpenAI")
 
 
 async def test_trabajo_critico_espera_aprobacion_y_se_completa_al_aprobar(

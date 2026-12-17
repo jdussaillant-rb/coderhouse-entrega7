@@ -30,6 +30,7 @@ from typing import Any
 
 from langchain_core.runnables import RunnableConfig
 from redis.asyncio import Redis
+import openai
 from redis.exceptions import RedisError
 
 from app.base_conocimiento import BaseConocimiento, SinDocumentosError
@@ -86,7 +87,10 @@ async def procesar(mensaje: Mensaje, almacen: AlmacenTrabajos, grafo: Grafo, set
                 ejecucion = await avanzar(grafo, trabajo, mensaje, settings)
             valores: dict[str, Any] = (await grafo.aget_state({"configurable": {"thread_id": trabajo.id}})).values
         except Exception as exc:  # noqa: BLE001 - cualquier falla del grafo debe terminar en FAILED
-            logger.exception("Trabajo %s falló", trabajo.id)
+            if isinstance(exc, openai.APIError):  # error conocido de la API: una línea, sin traceback
+                logger.error("Trabajo %s falló: %s", trabajo.id, describir_error(exc))
+            else:  # un bug: el traceback queda en el log del worker, no en la respuesta de la API
+                logger.exception("Trabajo %s falló", trabajo.id)
             await almacen.transicionar(trabajo.id, ("PENDING", "RUNNING"), "FAILED", error=describir_error(exc))
             return
         campos: dict[str, Any] = {
