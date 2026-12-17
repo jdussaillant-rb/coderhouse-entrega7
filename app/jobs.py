@@ -55,6 +55,7 @@ class Trabajo(BaseModel):
     ruta: list[str] = Field(default_factory=list)
     accion_pendiente: dict[str, Any] | None = None  # lo que espera aprobación (WAITING_APPROVAL)
     aprobacion: dict[str, Any] | None = None  # la decisión humana, una vez tomada
+    nota_credito: str | None = None  # ID de la nota registrada, si se aprobó
     error: str | None = None  # mensaje de una línea si terminó en FAILED
 
 
