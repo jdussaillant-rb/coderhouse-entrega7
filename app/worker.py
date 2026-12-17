@@ -135,9 +135,10 @@ async def _procesar(mensaje: Mensaje, almacen: AlmacenTrabajos, grafo: Grafo, se
 async def procesar(mensaje: Mensaje, almacen: AlmacenTrabajos, grafo: Grafo, settings: Settings) -> None:
     """Procesa un mensaje de la cola y deja el trabajo en WAITING_APPROVAL, COMPLETED o FAILED.
 
-    El mensaje se confirma (sale de ``cola:procesando``) solo si el estado quedó guardado.
-    Si Redis no deja guardarlo, el mensaje queda ahí y se retoma al reiniciar el worker,
-    que ve en el checkpoint que el grafo ya terminó o se pausó y solo guarda el resultado.
+    El mensaje se confirma (sale de ``cola:procesando``) cuando el estado quedó guardado, y
+    también cuando no hay nada que guardar: el trabajo venció o ya no se puede leer (en ese
+    caso queda en el log). Si lo que falla es Redis, el mensaje queda ahí y se retoma al
+    reiniciar el worker, que ve en el checkpoint si el grafo ya terminó o se pausó.
     """
     try:
         await _procesar(mensaje, almacen, grafo, settings)
@@ -154,9 +155,13 @@ async def procesar(mensaje: Mensaje, almacen: AlmacenTrabajos, grafo: Grafo, set
         logger.exception("Trabajo %s: error inesperado del worker", mensaje.job_id)
         try:
             await guardar(almacen, mensaje.job_id, ("PENDING", "RUNNING"), "FAILED", error=ERROR_INTERNO)
-        except RedisError:
-            logger.error("Trabajo %s: tampoco se pudo marcar como FAILED; se retoma al reiniciar.", mensaje.job_id)
+        except RedisError as exc:
+            logger.error(
+                "Trabajo %s: tampoco se pudo marcar como FAILED (%s); se retoma al reiniciar.", mensaje.job_id, describir_error(exc)
+            )
             return
+        except TrabajoInexistenteError:
+            logger.warning("Trabajo %s venció mientras se procesaba: se descarta.", mensaje.job_id)
         except Exception:  # noqa: BLE001 - p. ej., un trabajo guardado que ya no se puede leer
             # Reintentarlo daría el mismo error en cada arranque: se descarta y queda en el log.
             logger.exception("Trabajo %s: no se pudo marcar como FAILED; se descarta el mensaje.", mensaje.job_id)

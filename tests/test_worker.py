@@ -348,15 +348,37 @@ async def test_error_fuera_del_grafo_deja_failed_y_confirma(
     almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     trabajo = await almacen.crear(CONSULTA)
+    original = almacen.obtener
 
-    async def con_bug(*args: object) -> None:
+    async def con_bug(job_id: str) -> object:
         raise KeyError("ruta")
 
-    monkeypatch.setattr(app.worker, "_procesar", con_bug)
+    monkeypatch.setattr(almacen, "obtener", con_bug)
     await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, InMemorySaver()), settings)
-    final = await almacen.obtener(trabajo.id)
+    final = await original(trabajo.id)
     assert final is not None and final.estado == "FAILED" and final.error == ERROR_INTERNO
     assert await almacen.redis.llen(PROCESANDO) == 0
+
+
+async def test_si_tampoco_se_puede_marcar_failed_por_redis_el_mensaje_queda(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trabajo = await almacen.crear(CONSULTA)
+
+    async def con_bug(job_id: str) -> object:
+        raise KeyError("ruta")
+
+    async def redis_caido(*args: object, **kwargs: object) -> object:
+        raise RedisConnectionError("Error 111 connecting to redis:6379")
+
+    monkeypatch.setattr(app.worker, "ESPERAS_REDIS_S", (0.0,))
+    monkeypatch.setattr(almacen, "obtener", con_bug)
+    monkeypatch.setattr(almacen, "transicionar", redis_caido)
+    await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, InMemorySaver()), settings)
+    assert await almacen.redis.llen(PROCESANDO) == 1  # no se confirmó: se retoma al reiniciar
+    monkeypatch.undo()
+    guardado = await almacen.obtener(trabajo.id)
+    assert guardado is not None and guardado.estado == "PENDING"
 
 
 async def test_trabajo_ilegible_no_queda_en_proceso_para_siempre(
