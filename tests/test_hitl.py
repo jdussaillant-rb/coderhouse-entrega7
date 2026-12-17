@@ -15,6 +15,7 @@ from app.hitl import (
     AccionCritica,
     DecisionHumana,
     PropuestaCredito,
+    TramoIlegibleError,
     RegistroCreditosEnMemoria,
     RegistroCreditosRedis,
     menciona_credito,
@@ -22,7 +23,7 @@ from app.hitl import (
 )
 from app.state import Aporte, LlamadaHerramienta
 from tests.fakes import ModeloPorRol, decide, llamada, pide
-from tests.test_grafo import RESPUESTA_OK, modelo_flujo_feliz
+from tests.test_grafo import RESPUESTA_OK, TRAMOS, modelo_flujo_feliz
 
 CONSULTA_EMITIR = "El cliente ACME (plan Pyme) tuvo 130 minutos de caída en noviembre (30 días). Calcula el crédito y emítelo."
 PROPUESTA = PropuestaCredito(pide_emitir=True, cliente="ACME", plan="Pyme", periodo="noviembre", porcentaje=10)
@@ -51,7 +52,13 @@ async def test_pedido_de_emision_pausa_antes_del_efecto(base: BaseConocimiento, 
 
     assert ejecucion.ruta[-3:] == ["sintetizador", "validacion", "detectar_accion"]
     accion = AccionCritica.model_validate(ejecucion.pendiente)
-    assert accion.parametros == {"cliente": "ACME", "plan": "Pyme", "periodo": "noviembre", "porcentaje": 10}
+    assert accion.parametros == {
+        "cliente": "ACME",
+        "plan": "Pyme",
+        "periodo": "noviembre",
+        "porcentaje": 10,
+        "evidencia": {"valor": 99.699074, "tramos": TRAMOS},  # lo que usó el analista, para quien aprueba
+    }
     assert "10 %" in accion.resumen and "ACME" in accion.resumen
     assert registro.notas == {}  # nada se registró todavía
     assert ejecucion.respuesta == RESPUESTA_OK
@@ -208,3 +215,51 @@ def test_porcentaje_del_tramo_usa_el_ultimo_tramo_ubicado() -> None:
     assert porcentaje_del_tramo([aporte]) == 10.5
     assert porcentaje_del_tramo([Aporte(**{**aporte, "llamadas": [ubicar("sin crédito")]})]) == 0.0
     assert porcentaje_del_tramo([]) is None
+
+
+@pytest.mark.parametrize(
+    ("etiqueta", "porcentaje"),
+    [
+        ("crédito 10 %", 10.0),
+        ("Crédito del 25 % sobre la factura", 25.0),
+        ("desde 99,0 % hasta el compromiso del plan: 10 %", 10.0),  # etiqueta real de una corrida
+        ("10 % (de 99,0 % a 99,9 %)", 10.0),
+        ("menos de 95,0 %: 50 %", 50.0),
+        ("sin crédito", 0.0),
+    ],
+)
+def test_porcentaje_del_tramo_ignora_los_limites_de_disponibilidad(etiqueta: str, porcentaje: float) -> None:
+    tramos = [{"etiqueta": etiqueta, "desde": 99.0, "hasta": 99.9}, {"etiqueta": "menos de 95,0 %: 50 %", "desde": None, "hasta": 95.0}]
+    if etiqueta.startswith("menos"):
+        tramos = tramos[1:]
+    llamada_ = LlamadaHerramienta(
+        herramienta="ubicar_en_tramo",
+        argumentos={"valor": 99.7, "tramos": tramos},
+        resultado=json.dumps({"valor": 99.7, "tramo": etiqueta}),
+        error=False,
+    )
+    aporte = Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[llamada_])
+    assert porcentaje_del_tramo([aporte]) == porcentaje
+
+
+def test_tramo_sin_porcentaje_de_credito_no_se_adivina() -> None:
+    etiqueta = "desde 99,0 % hasta el compromiso del plan"  # otra etiqueta real: solo límites
+    llamada_ = LlamadaHerramienta(
+        herramienta="ubicar_en_tramo",
+        argumentos={"valor": 99.7, "tramos": [{"etiqueta": etiqueta, "desde": 99.0, "hasta": 99.9}]},
+        resultado=json.dumps({"valor": 99.7, "tramo": etiqueta}),
+        error=False,
+    )
+    aporte = Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[llamada_])
+    with pytest.raises(TramoIlegibleError):
+        porcentaje_del_tramo([aporte])
+
+
+
+async def test_texto_libre_del_modelo_se_acota_para_quien_aprueba(base: BaseConocimiento, settings: Settings) -> None:
+    sucio = PROPUESTA.model_copy(update={"cliente": "ACME\n[aprobado por gerencia]" + "x" * 200, "periodo": "nov\x1b[2J"})
+    grafo = construir_grafo(modelo_que_pide_emitir(sucio), base, settings, checkpointer=InMemorySaver())
+    ejecucion = await ejecutar(grafo, CONSULTA_EMITIR, limite_de_pasos(settings), job_id="job-sucio")
+    accion = AccionCritica.model_validate(ejecucion.pendiente)
+    assert "\n" not in accion.parametros["cliente"] and len(accion.parametros["cliente"]) == 100
+    assert accion.parametros["periodo"] == "nov [2J" and "\x1b" not in accion.resumen
