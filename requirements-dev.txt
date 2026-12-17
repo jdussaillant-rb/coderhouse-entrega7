@@ -5,3 +5,5 @@ pytest-asyncio>=1.5,<2
 mypy>=2.4,<3
 # Cliente HTTP del SDK de openai; tests/test_errores.py lo importa directo para construir errores de API falsos.
 httpx2>=2.18,<3
+# Redis en memoria para los tests (sin servidor).
+fakeredis>=2.41,<3
