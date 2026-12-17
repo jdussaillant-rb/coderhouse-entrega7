@@ -19,6 +19,7 @@ from langchain_core.tools import BaseTool
 from pydantic import BaseModel, Field
 
 from app.agents.supervisor import DecisionSupervisor
+from app.hitl import PropuestaCredito
 
 ROLES = {"Eres el investigador": "investigador", "Eres el analista": "analista", "Eres quien redacta": "sintetizador"}
 
@@ -56,6 +57,8 @@ class ModeloPorRol(BaseChatModel):
 
     guiones: dict[str, list[AIMessage]] = Field(default_factory=dict)
     decisiones: list[DecisionSupervisor] = Field(default_factory=list)
+    # Lo que devuelve el detector de acciones críticas; sin guion, "no pidió emitir nada".
+    propuestas: list[PropuestaCredito] = Field(default_factory=list)
     por_defecto: dict[str, Callable[[], AIMessage | DecisionSupervisor]] = Field(default_factory=dict)
     recibidos: dict[str, list[list[BaseMessage]]] = Field(default_factory=dict)
 
@@ -74,7 +77,15 @@ class ModeloPorRol(BaseChatModel):
 
     def with_structured_output(  # type: ignore[override]
         self, schema: type[BaseModel], **kwargs: Any
-    ) -> Runnable[LanguageModelInput, DecisionSupervisor]:
+    ) -> Runnable[LanguageModelInput, BaseModel]:
+        if schema is PropuestaCredito:
+
+            def detectar(mensajes: Any) -> PropuestaCredito:
+                self.recibidos.setdefault("detector", []).append(list(mensajes))
+                return self.propuestas.pop(0) if self.propuestas else PropuestaCredito(pide_emitir=False)
+
+            return RunnableLambda(detectar)
+
         def decidir(mensajes: Any) -> DecisionSupervisor:
             self.recibidos.setdefault("supervisor", []).append(list(mensajes))
             if self.decisiones:

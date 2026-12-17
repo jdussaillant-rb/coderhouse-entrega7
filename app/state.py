@@ -18,7 +18,7 @@ entrada solo con la instrucción del supervisor y el contexto que necesita.
 from __future__ import annotations
 
 import operator
-from typing import Annotated, Literal, NotRequired, TypedDict
+from typing import Annotated, Any, Literal, NotRequired, TypedDict
 
 from langgraph.graph import MessagesState
 
@@ -79,3 +79,7 @@ class EstadoOrquestador(MessagesState):
     siguiente_agente: NotRequired[Destino]
     instruccion_actual: NotRequired[str]
     respuesta_final: NotRequired[str]
+    # Human-in-the-loop (PE7): la acción crítica propuesta, la decisión humana y la nota registrada.
+    accion_critica: NotRequired[dict[str, Any]]
+    decision_humana: NotRequired[dict[str, Any]]
+    nota_credito: NotRequired[str]

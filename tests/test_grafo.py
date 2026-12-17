@@ -66,6 +66,7 @@ async def test_flujo_supervisor_investigador_analista_sintesis(base: BaseConocim
 
     assert ejecucion.ruta == [
         "supervisor", "investigador", "supervisor", "analista", "supervisor", "sintetizador", "validacion",
+        "detectar_accion",
     ]
     assert [a["agente"] for a in ejecucion.aportes] == ["investigador", "analista"]
     assert [a["numero"] for a in ejecucion.aportes] == [1, 2]
@@ -154,7 +155,9 @@ async def test_validacion_rechazada_vuelve_a_redactar(base: BaseConocimiento, se
     modelo.guiones["sintetizador"] = [AIMessage("Le corresponde un crédito del 15 % [05_sla_clientes.pdf#p3]."), AIMessage(RESPUESTA_OK)]
     ejecucion = await ejecutar(construir_grafo(modelo, base, settings), CONSULTA, limite_de_pasos(settings))
 
-    assert ejecucion.ruta[-5:] == ["supervisor", "sintetizador", "validacion", "sintetizador", "validacion"]
+    assert ejecucion.ruta[-6:] == [
+        "supervisor", "sintetizador", "validacion", "sintetizador", "validacion", "detectar_accion",
+    ]
     assert [v["aprobada"] for v in ejecucion.validaciones] == [False, True]
     assert "15" in ejecucion.validaciones[0]["problemas"][0]
     assert "15 %" in ejecucion.validaciones[0]["respuesta"]  # el borrador rechazado queda guardado
@@ -171,7 +174,7 @@ async def test_sin_intentos_entrega_la_respuesta_con_aviso(base: BaseConocimient
         guiones={"sintetizador": [AIMessage("Son 42 documentos [inventado.md#L1-2].")]},
     )
     ejecucion = await ejecutar(construir_grafo(modelo, base, settings), "Hola", limite_de_pasos(settings))
-    assert ejecucion.ruta == ["supervisor", "sintetizador", "validacion"]
+    assert ejecucion.ruta == ["supervisor", "sintetizador", "validacion", "detectar_accion"]
     assert not ejecucion.validada
     assert "⚠ Validación automática no superada" in ejecucion.respuesta
     assert "inventado.md#L1-2" in ejecucion.respuesta and "42" in ejecucion.respuesta
@@ -209,7 +212,9 @@ def test_aristas_condicionales_del_supervisor(base: BaseConocimiento, settings: 
         assert ("supervisor", especialista, True) in aristas
     assert ("investigador", "supervisor", False) in aristas
     assert ("analista", "supervisor", False) in aristas
-    assert ("validacion", "__end__", True) in aristas and ("validacion", "sintetizador", True) in aristas
+    assert ("validacion", "detectar_accion", True) in aristas and ("validacion", "sintetizador", True) in aristas
+    assert {("detectar_accion", "aprobacion_humana", True), ("detectar_accion", "__end__", True)} <= aristas
+    assert {("aprobacion_humana", "ejecutar_accion", False), ("ejecutar_accion", "__end__", False)} <= aristas
 
 
 def test_limite_de_pasos_cubre_el_peor_camino() -> None:
@@ -229,7 +234,7 @@ async def test_peor_camino_termina_dentro_del_limite(base: BaseConocimiento) -> 
         }
     )
     ejecucion = await ejecutar(construir_grafo(modelo, base, settings), "¿Cuánto es?", limite_de_pasos(settings))
-    assert len(ejecucion.ruta) == 2 * 4 + 1 + 2 * 3
+    assert len(ejecucion.ruta) == 2 * 4 + 1 + 2 * 3 + 1  # + detectar_accion, que no pausa
     assert [v["aprobada"] for v in ejecucion.validaciones] == [False, False, False]
     assert "⚠ Validación automática no superada" in ejecucion.respuesta
 
