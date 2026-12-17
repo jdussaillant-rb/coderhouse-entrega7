@@ -16,7 +16,7 @@ from app.config import Settings
 from app.errores import ERROR_INTERNO
 from app.graph import Grafo, construir_grafo, ejecutar, limite_de_pasos
 from app.hitl import RegistroCreditosRedis
-from app.jobs import COLA, PROCESANDO, AlmacenTrabajos, Mensaje
+from app.jobs import COLA, PROCESANDO, AlmacenTrabajos, Mensaje, TrabajoInexistenteError
 import app.worker
 from app.worker import MARCA_RETOMADO, consumir, procesar
 from tests.fakes import ModeloPorRol, decide
@@ -388,3 +388,23 @@ async def test_trabajo_ilegible_no_queda_en_proceso_para_siempre(
     await almacen.redis.set(f"trabajo:{trabajo.id}", "{no es json")
     await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, InMemorySaver()), settings)
     assert await almacen.redis.llen(PROCESANDO) == 0 and await almacen.recuperar_huerfanos() == 0
+
+
+async def test_trabajo_que_vence_al_marcar_failed_se_descarta_sin_traceback(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    await almacen.crear(CONSULTA)
+
+    async def con_bug(job_id: str) -> object:
+        raise KeyError("ruta")
+
+    async def ya_vencio(job_id: str, *args: object, **kwargs: object) -> object:
+        raise TrabajoInexistenteError(job_id)
+
+    monkeypatch.setattr(almacen, "obtener", con_bug)
+    monkeypatch.setattr(almacen, "transicionar", ya_vencio)
+    await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, InMemorySaver()), settings)
+    assert await almacen.redis.llen(PROCESANDO) == 0
+    aviso = [r for r in caplog.records if "venció" in r.getMessage()]
+    assert aviso and aviso[0].exc_info is None
