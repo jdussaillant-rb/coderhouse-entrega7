@@ -22,7 +22,7 @@ curl localhost:8000/tasks/<job_id>    # estado, respuesta, ruta del grafo, acci�
 curl -X POST localhost:8000/tasks/<job_id>/approve -H 'Content-Type: application/json' \
   -d '{"aprobado": true, "revisor": "ana", "comentario": "Caída confirmada en el monitoreo."}'
 python scripts/carga.py               # las 5 peticiones concurrentes, con costo y p95 de Phoenix
-pytest -q && mypy                     # 236 tests sin red ni API key (+1 con Redis real) · tipado strict
+pytest -q && mypy                     # 240 tests sin red ni API key (+1 con Redis real) · tipado strict
 ```
 
 ## Qué hace cada parte
@@ -84,8 +84,8 @@ Capturas en [`screenshots/`](screenshots): [trazas de la corrida](screenshots/01
 
 ## Limitaciones
 
-- **La aprobación humana se pide en menos de un tercio de los casos.** En las 15 corridas finales (5 consultas que piden emitir, 3 veces cada una), 4 se pausaron con el porcentaje correcto y 2 terminaron sin nota porque la caída no daba crédito. 7 no pasaron la validación de la PE6, porque el sintetizador citó "[aporte 2]" o "[cálculo]" como si fueran documentos; es la limitación de corchetes que ya anoté en la PE6. En 1, el porcentaje de la respuesta no coincidía con el SLA, y en otra el detector no vio el pedido de emitir. Varía bastante: en una tanda anterior fallaron 4 validaciones y se pausaron 5.
-- **La regla necesita la caída y los días escritos con cifras.** "Una hora", "media hora" o "1 500 minutos" (con espacio de miles) no se reconocen, y entonces la nota no se propone.
+- **La aprobación humana se pide en menos de un tercio de los casos.** En las 15 corridas finales (5 consultas que piden emitir, 3 veces cada una), 4 se pausaron con el porcentaje correcto y 2 terminaron sin nota porque la caída no daba crédito. 7 no pasaron la validación de la PE6. Esa salida no guarda la causa. En las corridas en que la miré, el sintetizador había citado "[aporte 2]" o "[cálculo]" como si fueran documentos: es la limitación de corchetes que ya anoté en la PE6. En 1, el porcentaje de la respuesta no coincidía con el SLA, y en otra el detector no vio el pedido de emitir. Varía bastante: en una tanda anterior fallaron 4 validaciones y se pausaron 5.
+- **La regla necesita la caída y los días escritos con cifras y su unidad.** No se reconocen "una hora", "media hora", "1 500 minutos" (con espacio de miles), "10 m", "2:10 h" ni "Nov.", y entonces la nota no se propone. Un mes nombrado de paso también fija los días. Al revés, cualquier número con unidad cuenta aunque no sea la caída ("a las 14 h"): por eso quien aprueba ve la caída en la evidencia.
 - **Un solo proceso worker.** `recuperar_huerfanos` devuelve a la cola todo lo que está "en proceso" al arrancar; para varios workers haría falta una lista por worker.
 - **Sin autenticación ni límite de pedidos**, salvo el token opcional de `approve`: un bucle de `POST /tasks` gasta tokens de OpenAI. Redis no tiene contraseña y Phoenix corre con `PHOENIX_ENABLE_AUTH=false`. Todos los puertos quedan en `127.0.0.1`, así que es solo para uso local.
 - La nota de crédito es una clave en Redis, no un sistema de facturación. No hay registro de clientes contra el cual validar el nombre y el plan: eso lo revisa quien aprueba.
