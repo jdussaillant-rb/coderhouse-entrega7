@@ -18,8 +18,9 @@ mensaje repetido o recuperado tras una caída no repite pasos:
 
 Cualquier excepción del grafo deja el trabajo en ``FAILED`` con un mensaje de una
 línea. Si lo que falla es Redis al guardar el resultado, el mensaje no se confirma:
-queda en ``cola:procesando`` y se retoma al reiniciar, así que el trabajo no queda
-en RUNNING para siempre.
+queda en ``cola:procesando`` y el trabajo sigue en RUNNING hasta que se reinicia el
+worker, que lo retoma. Un error fuera del grafo también deja el trabajo en FAILED; si ni
+eso se puede (un trabajo guardado que ya no se lee), el mensaje se descarta.
 """
 
 from __future__ import annotations
@@ -149,13 +150,16 @@ async def procesar(mensaje: Mensaje, almacen: AlmacenTrabajos, grafo: Grafo, set
             describir_error(exc),
         )
         return
-    except Exception:  # noqa: BLE001 - un bug fuera del grafo (por ejemplo, un trabajo ilegible)
+    except Exception:  # noqa: BLE001 - un bug fuera del grafo
         logger.exception("Trabajo %s: error inesperado del worker", mensaje.job_id)
         try:
             await guardar(almacen, mensaje.job_id, ("PENDING", "RUNNING"), "FAILED", error=ERROR_INTERNO)
-        except (RedisError, TrabajoInexistenteError):
-            logger.exception("Trabajo %s: tampoco se pudo marcar como FAILED", mensaje.job_id)
+        except RedisError:
+            logger.error("Trabajo %s: tampoco se pudo marcar como FAILED; se retoma al reiniciar.", mensaje.job_id)
             return
+        except Exception:  # noqa: BLE001 - p. ej., un trabajo guardado que ya no se puede leer
+            # Reintentarlo daría el mismo error en cada arranque: se descarta y queda en el log.
+            logger.exception("Trabajo %s: no se pudo marcar como FAILED; se descarta el mensaje.", mensaje.job_id)
     await almacen.confirmar(mensaje)
 
 

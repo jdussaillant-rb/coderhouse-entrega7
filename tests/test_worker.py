@@ -342,3 +342,27 @@ async def test_un_error_inesperado_no_mata_al_consumidor(
     parar.set()
     await tarea
     assert llamadas == ["uno", "dos"] and await almacen.redis.llen(COLA) == 0
+
+
+async def test_error_fuera_del_grafo_deja_failed_y_confirma(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trabajo = await almacen.crear(CONSULTA)
+
+    async def con_bug(*args: object) -> None:
+        raise KeyError("ruta")
+
+    monkeypatch.setattr(app.worker, "_procesar", con_bug)
+    await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, InMemorySaver()), settings)
+    final = await almacen.obtener(trabajo.id)
+    assert final is not None and final.estado == "FAILED" and final.error == ERROR_INTERNO
+    assert await almacen.redis.llen(PROCESANDO) == 0
+
+
+async def test_trabajo_ilegible_no_queda_en_proceso_para_siempre(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings
+) -> None:
+    trabajo = await almacen.crear(CONSULTA)
+    await almacen.redis.set(f"trabajo:{trabajo.id}", "{no es json")
+    await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, InMemorySaver()), settings)
+    assert await almacen.redis.llen(PROCESANDO) == 0 and await almacen.recuperar_huerfanos() == 0

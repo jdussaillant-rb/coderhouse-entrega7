@@ -69,9 +69,9 @@ class Mensaje(BaseModel):
     _crudo: str | None = PrivateAttr(default=None)
 
     def __eq__(self, otro: object) -> bool:  # el texto crudo no cuenta: dos mensajes iguales lo son
-        return isinstance(otro, Mensaje) and self.model_dump() == otro.model_dump()
-
-    __hash__ = None  # type: ignore[assignment]  # mutable, como cualquier BaseModel
+        if not isinstance(otro, Mensaje):
+            return NotImplemented
+        return self.model_dump() == otro.model_dump()
 
 
 class AlmacenTrabajos:

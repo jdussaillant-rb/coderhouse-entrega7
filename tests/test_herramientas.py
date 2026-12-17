@@ -96,7 +96,8 @@ def test_evaluar_expresion(expresion: str, esperado: float) -> None:
         ("10 ** 100 * 10 ** 100 * 10 ** 100 * 10 ** 100", "supera"),
         # round con muchos dígitos negativos calcula 10 ** -ndigits: sin tope cuelga el proceso.
         ("round(7, -100000000)", "decimales"),
-        ("-" * 1500 + "1", "anidada"),
+        ("-" * 1500 + "1", "anidada"),  # RecursionError al evaluar
+        ("-" * 100_000 + "1", "anidada"),  # RecursionError o MemoryError ya al parsear
         ("(" * 1000 + "1" + ")" * 1000, "inválida"),  # el parser ya lo rechaza
         ("round(7, 2.5)", "decimales"),
         ("round(1, 2, 3)", "round"),
