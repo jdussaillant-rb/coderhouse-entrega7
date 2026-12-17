@@ -132,7 +132,8 @@ async def test_respuesta_no_validada_no_propone_emision(base: BaseConocimiento, 
         propuestas=[PROPUESTA],
     )
     ejecucion = await ejecutar(construir_grafo(modelo, base, settings), "Emite el crédito", limite_de_pasos(settings))
-    assert not ejecucion.validada and ejecucion.pendiente is None and "detector" not in modelo.recibidos
+    assert not ejecucion.validada and ejecucion.pendiente is None
+    assert ejecucion.respuesta.endswith("No se propuso emitir la nota de crédito: la respuesta no pasó la validación automática.")
 
 
 async def test_porcentaje_sin_respaldo_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:

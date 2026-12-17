@@ -6,6 +6,7 @@ crítica del sistema. El flujo, después de que la validación aprueba la respue
 
 1. ``detectar_accion``: si la consulta menciona un crédito (filtro sin LLM), un LLM
    con salida estructurada extrae si el usuario **pidió emitirlo** y con qué datos.
+   Si la respuesta no pasó la validación, no se propone nada (y la respuesta lo dice).
    El porcentaje tiene que ser el del tramo que ubicó el analista con ``ubicar_en_tramo``
    (no el de la consulta ni el de la tabla del documento) y el monto, si lo hay, el resultado
    de un ``calcular``; si no, no se propone nada. Quién es el cliente lo controla quien aprueba.
@@ -203,14 +204,17 @@ def crear_nodo_detectar_accion(llm: BaseChatModel) -> Any:
     detectar = llm.with_structured_output(PropuestaCredito)
 
     async def detectar_accion(state: EstadoOrquestador) -> dict[str, Any]:
-        validaciones = state.get("validaciones", [])
-        validada = bool(validaciones) and validaciones[-1]["aprobada"]
-        if not validada or not menciona_credito(state["consulta"]):
+        if not menciona_credito(state["consulta"]):
             return {}
         entrada = f"Consulta del usuario: {state['consulta']}\n\nRespuesta final:\n{state.get('respuesta_final', '')}"
         propuesta = await detectar.ainvoke([SystemMessage(PROMPT_DETECTOR), HumanMessage(entrada)])
         if not isinstance(propuesta, PropuestaCredito):  # pragma: no cover - contrato de with_structured_output
             raise TypeError(f"el detector devolvió {type(propuesta).__name__}")
+        validaciones = state.get("validaciones", [])
+        if propuesta.pide_emitir and not (validaciones and validaciones[-1]["aprobada"]):
+            # Un efecto secundario nunca se apoya en una respuesta que no pasó la validación.
+            aviso = "No se propuso emitir la nota de crédito: la respuesta no pasó la validación automática."
+            return {"respuesta_final": f"{state.get('respuesta_final', '')}\n\n{aviso}"}
         resultado = accion_desde_propuesta(propuesta, state)
         if isinstance(resultado, AccionCritica):
             return {"accion_critica": resultado.model_dump()}
