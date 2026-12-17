@@ -166,12 +166,18 @@ def plano(texto: str) -> str:
     return unicodedata.normalize("NFKD", texto.lower()).encode("ascii", "ignore").decode()
 
 
+PATRON_MILES = re.compile(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?")
+
+
 def cantidades(texto: str, unidad: str) -> set[float]:
     """Los números que el texto escribe con esa unidad, con coma o punto decimal y con punto de miles."""
     numeros: set[float] = set()
-    for coincidencia in re.finditer(rf"(\d[\d.,]*)\s*{UNIDADES[unidad]}(?![a-z])", plano(texto)):
+    for coincidencia in re.finditer(rf"(\d[\d.,]*)[ \t]*{UNIDADES[unidad]}(?![a-z])", plano(texto)):
         token = coincidencia.group(1).rstrip(".,")
-        for lectura in (token.replace(",", "."), token.replace(".", "").replace(",", ".")):
+        lecturas = [token.replace(",", ".")]
+        if PATRON_MILES.fullmatch(token):  # "1.500" son 1500; "12.5" no son 125
+            lecturas.append(token.replace(".", "").replace(",", "."))
+        for lectura in lecturas:
             try:
                 numeros.add(float(lectura))
             except ValueError:
@@ -201,7 +207,7 @@ def dato_ajeno_a_la_consulta(propuesta: PropuestaCredito, consulta: str) -> str 
         if not any(dias in posibles for posibles in meses):
             return f"los {cifra(dias)} días del mes no coinciden con el mes que nombra la consulta"
     elif dias not in cantidades(consulta, "dias"):
-        return f"los {cifra(dias)} días del mes no están en la consulta (ni como \"30 días\" ni con el nombre del mes)"
+        return f"los {cifra(dias)} días del mes no están en la consulta (ni como \"{cifra(dias)} días\" ni con el nombre del mes)"
     return None
 
 

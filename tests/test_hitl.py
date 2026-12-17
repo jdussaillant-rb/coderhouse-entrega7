@@ -239,7 +239,14 @@ async def _decidir(base: BaseConocimiento, settings: Settings, consulta: str, ca
         (consulta_con("2 h 10 min"), {"caida_horas": 10, "caida_minutos": 2}, "la caída en horas (10) no está escrita"),
         (consulta_con(mes="el 28 de marzo"), {"dias_del_mes": 28}, "los 28 días del mes no coinciden con el mes que nombra la consulta"),
         (consulta_con(mes="noviembre"), {"dias_del_mes": 31}, "los 31 días del mes no coinciden"),
-        (consulta_con(mes="la mayoría del mes"), {"dias_del_mes": 31}, "los 31 días del mes no están en la consulta"),
+        # El mes nombrado manda aunque la consulta escriba otros días.
+        (consulta_con(mes="noviembre (31 días)"), {"dias_del_mes": 31}, "los 31 días del mes no coinciden con el mes"),
+        # El punto es decimal salvo en grupos de miles: "1.5 horas" no son 15.
+        (consulta_con("1.5 horas"), {"caida_horas": 15, "caida_minutos": None}, "la caída en horas (15) no está escrita"),
+        # La unidad tiene que estar en la misma línea que el número.
+        (consulta_con().replace("ACME", "4521\nminutos"), {"caida_minutos": 4521}, "la caída en minutos (4521) no está escrita"),
+        (consulta_con(mes="la mayoría del mes"), {"dias_del_mes": 31},
+         'los 31 días del mes no están en la consulta (ni como "31 días" ni con el nombre del mes)'),
         (consulta_con("una hora y 20 minutos"), {"caida_horas": 1, "caida_minutos": 20}, "la caída en horas (1) no está escrita"),
         # "2 hermanos" no son 2 h: la unidad tiene que ser la palabra entera.
         (consulta_con().replace("ACME", "Los 2 hermanos"), {"caida_horas": 2}, "la caída en horas (2) no está escrita"),
@@ -265,6 +272,7 @@ async def test_la_regla_del_sla_decide_el_porcentaje(
         (consulta_con(mes="un mes de 30 días"), {}, 130),
         (consulta_con(), {"caida_horas": 0.0}, 130),  # el detector real suele mandar 0 en lo que no se dijo
         (consulta_con("1.5 horas"), {"caida_horas": 1.5, "caida_minutos": None}, 90),
+        (consulta_con("1.500,5 minutos", mes="un mes de 30 días"), {"caida_minutos": 1500.5, "porcentaje": 25}, 1500.5),
         (consulta_con("2h10min"), {"caida_horas": 2, "caida_minutos": 10}, 130),
         (consulta_con("1.500 minutos", mes="febrero"), {"caida_minutos": 1500, "dias_del_mes": 28, "porcentaje": 25}, 1500),
         (consulta_con("2 h 10 min"), {"caida_horas": 2, "caida_minutos": 10}, 130),
