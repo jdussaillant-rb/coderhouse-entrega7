@@ -41,6 +41,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379/0
       PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006
+      # Permite mandar una corrida a un proyecto propio: PHOENIX_PROJECT_NAME=carga-1 docker compose up -d worker
+      PHOENIX_PROJECT_NAME: ${PHOENIX_PROJECT_NAME:-orquestador-pe7}
     volumes: [vectorstore:/app/vectorstore]
     depends_on:
       redis: {condition: service_healthy}

@@ -16,7 +16,7 @@ from app.config import Settings
 from app.graph import Grafo, construir_grafo, ejecutar, limite_de_pasos
 from app.hitl import RegistroCreditosRedis
 from app.jobs import PROCESANDO, AlmacenTrabajos, Mensaje
-from app.worker import consumir, procesar
+from app.worker import MARCA_RETOMADO, consumir, procesar
 from tests.fakes import ModeloPorRol, decide
 from tests.test_grafo import RESPUESTA_OK, modelo_flujo_feliz
 from tests.test_hitl import CONSULTA_EMITIR, PROPUESTA
@@ -145,6 +145,7 @@ async def test_huerfano_se_retoma_desde_el_checkpoint(
 
     final = await almacen.obtener(trabajo.id)
     assert final is not None and final.estado == "COMPLETED" and final.respuesta == RESPUESTA_OK
+    assert final.ruta == [MARCA_RETOMADO, "sintetizador", "validacion", "detectar_accion"]
     assert "supervisor" not in reintento.recibidos
 
 

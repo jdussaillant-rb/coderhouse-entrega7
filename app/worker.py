@@ -49,6 +49,8 @@ from app.observability import iniciar_observabilidad, sesion
 
 logger = logging.getLogger("worker")
 
+MARCA_RETOMADO = "↻ retomado"  # en la ruta: los nodos que siguen se corrieron después de una caída
+
 
 async def avanzar(grafo: Grafo, trabajo: Trabajo, mensaje: Mensaje, settings: Settings) -> Ejecucion:
     """Corre, reanuda o retoma el grafo del trabajo según lo que diga su checkpoint."""
@@ -63,7 +65,9 @@ async def avanzar(grafo: Grafo, trabajo: Trabajo, mensaje: Mensaje, settings: Se
             return await reanudar(grafo, trabajo.id, trabajo.consulta, decision, limite)
         return Ejecucion(consulta=trabajo.consulta, pendiente=dict(estado.interrupts[0].value))
     if estado.next:
-        return await retomar(grafo, trabajo.id, trabajo.consulta, limite)
+        ejecucion = await retomar(grafo, trabajo.id, trabajo.consulta, limite)
+        ejecucion.ruta.insert(0, MARCA_RETOMADO)  # lo anterior a la caída no quedó registrado en la ruta
+        return ejecucion
     return Ejecucion(consulta=trabajo.consulta)  # ya había terminado: el resultado está en el estado
 
 
