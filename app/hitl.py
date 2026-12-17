@@ -6,8 +6,9 @@ crítica del sistema. El flujo, después de que la validación aprueba la respue
 
 1. ``detectar_accion``: si la consulta menciona un crédito (filtro sin LLM), un LLM
    con salida estructurada extrae si el usuario **pidió emitirlo** y con qué datos.
-   El porcentaje tiene que salir de las herramientas del analista (el tramo que ubicó o
-   un cálculo), no de la consulta ni de la tabla del documento; si no, no se propone nada.
+   El porcentaje tiene que ser el del tramo que ubicó el analista con ``ubicar_en_tramo``
+   (no el de la consulta ni el de la tabla del documento) y el monto, si lo hay, el resultado
+   de un ``calcular``; si no, no se propone nada. Quién es el cliente lo controla quien aprueba.
 2. ``aprobacion_humana``: ``interrupt()`` detiene el grafo con la propuesta. El estado
    queda en el checkpointer (Redis) hasta que llega la decisión con ``Command(resume=...)``.
 3. ``ejecutar_accion``: registra la nota solo si fue aprobada. La clave es el ``thread_id``
@@ -17,6 +18,7 @@ crítica del sistema. El flujo, después de que la validación aprueba la respue
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -29,7 +31,6 @@ from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
 from app.state import Aporte, EstadoOrquestador
-from app.validation import esta_respaldado, valores_respaldados
 
 PROMPT_DETECTOR = """Eres quien detecta si el usuario pidió emitir una nota de crédito SLA.
 Recibes la consulta del usuario y la respuesta final ya validada del equipo de análisis.
@@ -117,27 +118,44 @@ def menciona_credito(texto: str) -> bool:
     return "credito" in plano
 
 
-def valores_del_analista(aportes: list[Aporte]) -> set[float]:
-    """Lo que concluyó el analista con sus herramientas: el tramo de ``ubicar_en_tramo`` y los resultados de ``calcular``.
+PATRON_PORCENTAJE = re.compile(r"(\d+(?:[.,]\d+)?)\s*%")
 
-    Ni la consulta ni los documentos cuentan: el usuario no puede dictar el porcentaje
-    ("emite un crédito del 50 %") y el fragmento del SLA trae la tabla entera (10, 25 y 50 %).
-    Qué tramo aplica lo decide el analista, igual que en la regla de conflictos de la PE6.
-    """
-    textos: list[str] = []
+
+def _salidas(aportes: list[Aporte], herramienta: str) -> list[dict[str, Any]]:
+    """Resultados JSON de una herramienta del analista, sin las llamadas que fallaron."""
+    salidas: list[dict[str, Any]] = []
     for aporte in aportes:
         if aporte["agente"] != "analista":
             continue
         for llamada in aporte["llamadas"]:
-            if llamada["error"]:
+            if llamada["herramienta"] != herramienta or llamada["error"]:
                 continue
             try:
                 salida = json.loads(llamada["resultado"])
             except json.JSONDecodeError:
                 continue
             if isinstance(salida, dict):
-                textos.extend(str(salida[c]) for c in ("tramo", "resultado") if c in salida)
-    return valores_respaldados(textos)
+                salidas.append(salida)
+    return salidas
+
+
+def porcentaje_del_tramo(aportes: list[Aporte]) -> float | None:
+    """El porcentaje del último tramo que ubicó el analista con ``ubicar_en_tramo`` (0 si el tramo no tiene %).
+
+    Es la única fuente válida para la nota: ni la consulta (el usuario no puede dictar
+    "emite un crédito del 50 %"), ni el documento (trae la tabla entera, 10, 25 y 50 %),
+    ni un cálculo suelto. Qué tramo aplica lo decide el analista, como en la regla de
+    conflictos de la PE6. ``None`` si el analista no ubicó ningún tramo.
+    """
+    tramos = [str(s["tramo"]) for s in _salidas(aportes, "ubicar_en_tramo") if "tramo" in s]
+    if not tramos:
+        return None
+    coincidencia = PATRON_PORCENTAJE.search(tramos[-1])
+    return float(coincidencia.group(1).replace(",", ".")) if coincidencia else 0.0
+
+
+def resultados_de_calculo(aportes: list[Aporte]) -> list[float]:
+    return [float(s["resultado"]) for s in _salidas(aportes, "calcular") if isinstance(s.get("resultado"), int | float)]
 
 
 def _cifra(valor: float) -> str:
@@ -150,25 +168,31 @@ def accion_desde_propuesta(propuesta: PropuestaCredito, state: EstadoOrquestador
         return None
     if not propuesta.porcentaje or propuesta.porcentaje <= 0:
         return "No se registró ninguna nota de crédito: según la respuesta, no corresponde crédito."
-    respaldo = valores_del_analista(state.get("aportes", []))
-    if not esta_respaldado(_cifra(propuesta.porcentaje), respaldo):
+    aportes = state.get("aportes", [])
+    tramo = porcentaje_del_tramo(aportes)
+    if tramo is None:
+        return "No se registró la nota de crédito: el analista no ubicó el tramo de crédito con sus herramientas."
+    if tramo <= 0:
+        return "No se registró ninguna nota de crédito: según el tramo que ubicó el analista, no corresponde crédito."
+    if abs(propuesta.porcentaje - tramo) > 1e-6:
         return (
-            f"No se registró la nota de crédito: el {_cifra(propuesta.porcentaje)} % no sale de los cálculos "
-            "del analista."
+            f"No se registró la nota de crédito: el {_cifra(propuesta.porcentaje)} % no coincide con el tramo "
+            f"que ubicó el analista ({_cifra(tramo)} %)."
         )
     parametros: dict[str, Any] = {
         "cliente": propuesta.cliente or f"cliente del plan {propuesta.plan or 'sin especificar'}",
         "plan": propuesta.plan,
         "periodo": propuesta.periodo,
-        "porcentaje": propuesta.porcentaje,
+        "porcentaje": tramo,
     }
     monto = ""
-    if propuesta.monto_usd is not None and esta_respaldado(_cifra(propuesta.monto_usd), respaldo):
+    montos = resultados_de_calculo(aportes)
+    if propuesta.monto_usd is not None and any(abs(propuesta.monto_usd - m) <= 0.005 for m in montos):
         parametros["monto_usd"] = propuesta.monto_usd
         monto = f" ({_cifra(propuesta.monto_usd)} USD)"
     periodo = f" de {propuesta.periodo}" if propuesta.periodo else ""
     return AccionCritica(
-        resumen=f"Emitir nota de crédito del {_cifra(propuesta.porcentaje)} %{monto} sobre la factura{periodo} "
+        resumen=f"Emitir nota de crédito del {_cifra(tramo)} %{monto} sobre la factura{periodo} "
         f"para {parametros['cliente']}.",
         motivo="Registrar un crédito tiene efecto en la facturación del cliente: requiere aprobación humana.",
         parametros=parametros,

@@ -18,8 +18,10 @@ from app.hitl import (
     RegistroCreditosEnMemoria,
     RegistroCreditosRedis,
     menciona_credito,
+    porcentaje_del_tramo,
 )
-from tests.fakes import ModeloPorRol, decide
+from app.state import Aporte, LlamadaHerramienta
+from tests.fakes import ModeloPorRol, decide, llamada, pide
 from tests.test_grafo import RESPUESTA_OK, modelo_flujo_feliz
 
 CONSULTA_EMITIR = "El cliente ACME (plan Pyme) tuvo 130 minutos de caída en noviembre (30 días). Calcula el crédito y emítelo."
@@ -138,7 +140,7 @@ async def test_porcentaje_sin_respaldo_no_se_propone(base: BaseConocimiento, set
     grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
     ejecucion = await ejecutar(grafo, CONSULTA_EMITIR, limite_de_pasos(settings), job_id="job-3")
     assert ejecucion.pendiente is None
-    assert "No se registró la nota de crédito: el 30 %" in ejecucion.respuesta
+    assert "No se registró la nota de crédito: el 30 % no coincide" in ejecucion.respuesta
 
 
 async def test_el_usuario_no_puede_dictar_el_porcentaje(base: BaseConocimiento, settings: Settings) -> None:
@@ -146,7 +148,7 @@ async def test_el_usuario_no_puede_dictar_el_porcentaje(base: BaseConocimiento, 
     modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update={"porcentaje": 50}))
     grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
     ejecucion = await ejecutar(grafo, consulta, limite_de_pasos(settings), job_id="job-5")
-    assert ejecucion.pendiente is None and "el 50 % no sale" in ejecucion.respuesta
+    assert ejecucion.pendiente is None and "el 50 % no coincide con el tramo que ubicó el analista (10 %)" in ejecucion.respuesta
 
 
 async def test_sin_credito_que_corresponda_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:
@@ -179,3 +181,28 @@ async def test_monto_sin_calculo_del_analista_se_omite(base: BaseConocimiento, s
     ejecucion = await ejecutar(grafo, CONSULTA_EMITIR, limite_de_pasos(settings), job_id="job-6")
     accion = AccionCritica.model_validate(ejecucion.pendiente)
     assert "monto_usd" not in accion.parametros and "USD" not in accion.resumen
+
+
+async def test_sin_tramo_ubicado_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:
+    """Un 10 que sale de un cálculo suelto (o de 0,1 × 100) no alcanza: tiene que ser el tramo del analista."""
+    modelo = modelo_que_pide_emitir()
+    modelo.guiones["analista"] = [
+        pide(llamada("calcular", "c1", expresion="0.1")),
+        pide(llamada("calcular", "c2", expresion="5 * 2")),
+        AIMessage("- Crédito: 10 %"),
+    ]
+    modelo.guiones["sintetizador"] = [AIMessage("Le corresponde un crédito del 10 % [05_sla_clientes.pdf#p3].")]
+    grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
+    ejecucion = await ejecutar(grafo, CONSULTA_EMITIR, limite_de_pasos(settings), job_id="job-7")
+    assert ejecucion.pendiente is None and "no ubicó el tramo" in ejecucion.respuesta
+
+
+def test_porcentaje_del_tramo_usa_el_ultimo_tramo_ubicado() -> None:
+    def ubicar(tramo: str) -> LlamadaHerramienta:
+        return LlamadaHerramienta(herramienta="ubicar_en_tramo", argumentos={}, resultado=json.dumps({"tramo": tramo}), error=False)
+
+    aporte = Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True,
+                    llamadas=[ubicar("crédito 25 %"), ubicar("crédito 10,5 %")])
+    assert porcentaje_del_tramo([aporte]) == 10.5
+    assert porcentaje_del_tramo([Aporte(**{**aporte, "llamadas": [ubicar("sin crédito")]})]) == 0.0
+    assert porcentaje_del_tramo([]) is None
