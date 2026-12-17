@@ -1,0 +1,13 @@
+# Dependencias de ejecución
+langgraph>=1.3,<2
+# create_agent (el reemplazo de langgraph.prebuilt.create_react_agent) vive en langchain.agents.
+langchain>=1.6,<2
+langchain-core>=1.9,<2
+langchain-openai>=1.8,<2
+langchain-chroma>=1.2,<2
+chromadb>=1.5,<2
+# Importado directo en main.py y demo.py para informar errores de la API sin traceback.
+openai>=3.60,<4
+pypdf>=7,<8
+pydantic>=2.14,<3
+python-dotenv>=1.2,<2

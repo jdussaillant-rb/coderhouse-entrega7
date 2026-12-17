@@ -1,0 +1,74 @@
+[
+  {
+    "archivo": "01_arquitectura_plataforma.md",
+    "documento_id": "01_arquitectura_plataforma",
+    "titulo": "Arquitectura de la plataforma Nimbus Cloud",
+    "categoria": "arquitectura",
+    "etiquetas": [
+      "microservicios",
+      "kubernetes",
+      "almacenamiento",
+      "cuotas",
+      "seguridad"
+    ]
+  },
+  {
+    "archivo": "02_runbook_incidentes.md",
+    "documento_id": "02_runbook_incidentes",
+    "titulo": "Runbook de gestión de incidentes",
+    "categoria": "operaciones",
+    "etiquetas": [
+      "incidentes",
+      "guardia",
+      "severidades",
+      "postmortem"
+    ]
+  },
+  {
+    "archivo": "03_politica_despliegues.md",
+    "documento_id": "03_politica_despliegues",
+    "titulo": "Política de despliegues",
+    "categoria": "procesos",
+    "etiquetas": [
+      "despliegues",
+      "code-review",
+      "canary",
+      "migraciones"
+    ]
+  },
+  {
+    "archivo": "04_guia_onboarding.md",
+    "documento_id": "04_guia_onboarding",
+    "titulo": "Guía de onboarding",
+    "categoria": "personas",
+    "etiquetas": [
+      "onboarding",
+      "beneficios",
+      "herramientas",
+      "cultura"
+    ]
+  },
+  {
+    "archivo": "05_sla_clientes.pdf",
+    "documento_id": "05_sla_clientes",
+    "titulo": "Acuerdo de Nivel de Servicio (SLA) de Nimbus Ledger",
+    "categoria": "legal",
+    "etiquetas": [
+      "sla",
+      "disponibilidad",
+      "creditos",
+      "soporte"
+    ]
+  },
+  {
+    "archivo": "06_codigos_error_api.json",
+    "documento_id": "06_codigos_error_api",
+    "titulo": "Catálogo de códigos de error de la API",
+    "categoria": "soporte",
+    "etiquetas": [
+      "api",
+      "errores",
+      "troubleshooting"
+    ]
+  }
+]

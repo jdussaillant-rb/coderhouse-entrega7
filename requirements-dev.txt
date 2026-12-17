@@ -1,0 +1,7 @@
+# Dependencias de desarrollo y testeo (incluye las de ejecución)
+-r requirements.txt
+pytest>=9.2,<10
+pytest-asyncio>=1.5,<2
+mypy>=2.4,<3
+# Cliente HTTP del SDK de openai; tests/test_errores.py lo importa directo para construir errores de API falsos.
+httpx2>=2.18,<3

@@ -1,0 +1,103 @@
+{
+  "titulo": "Catálogo de códigos de error de la API pública de Nimbus Ledger",
+  "version_api": "v2",
+  "nota": "Documento de Nimbus Cloud S.A. (empresa ficticia usada como dataset de ejemplo). Toda respuesta de error incluye code, message, trace_id y, si aplica, errors[].",
+  "errores": [
+    {
+      "codigo": "NMB-4001",
+      "http": 400,
+      "nombre": "Payload inválido",
+      "descripcion": "El cuerpo de la solicitud no cumple el esquema del país indicado en el campo country.",
+      "causa": "Faltan campos obligatorios o tienen un formato incorrecto (por ejemplo, un RUT sin dígito verificador).",
+      "solucion": "Valide el payload contra el esquema publicado en la referencia de la API v2 y revise el detalle del campo en errors[].field."
+    },
+    {
+      "codigo": "NMB-4010",
+      "http": 401,
+      "nombre": "API key inválida",
+      "descripcion": "La API key enviada en el encabezado X-Nimbus-Key no existe o fue revocada.",
+      "causa": "La clave se copió mal, se rotó desde el portal o pertenece a otro ambiente (sandbox o producción).",
+      "solucion": "Genere una nueva clave en Portal > Configuración > API y actualice el encabezado. Las claves de sandbox empiezan con nmb_test_."
+    },
+    {
+      "codigo": "NMB-4012",
+      "http": 422,
+      "nombre": "Certificado digital vencido",
+      "descripcion": "La autoridad tributaria rechazó el documento porque el certificado digital del emisor está vencido.",
+      "causa": "El certificado del cliente expiró; corresponde al error CERT_EXPIRED de la autoridad.",
+      "solucion": "El cliente debe subir un certificado vigente desde el portal. No es un incidente de plataforma: Soporte contacta al cliente."
+    },
+    {
+      "codigo": "NMB-4030",
+      "http": 403,
+      "nombre": "Plan sin acceso a webhooks",
+      "descripcion": "Se intentó registrar un endpoint de webhooks con una cuenta del plan Emprende.",
+      "causa": "El plan Emprende no incluye webhooks; Pyme permite hasta 3 endpoints y Corporativo hasta 20.",
+      "solucion": "Cambie a un plan superior o consulte el estado de los documentos con GET /v2/documents/{id}."
+    },
+    {
+      "codigo": "NMB-4091",
+      "http": 409,
+      "nombre": "Folio duplicado",
+      "descripcion": "Ya existe un documento emitido con el mismo tipo y número de folio para el emisor.",
+      "causa": "La solicitud se reintentó sin la cabecera Idempotency-Key o el sistema del cliente reutilizó un folio.",
+      "solucion": "Envíe siempre Idempotency-Key en los reintentos; un reintento con la misma clave devuelve el documento original en vez de este error."
+    },
+    {
+      "codigo": "NMB-4131",
+      "http": 413,
+      "nombre": "Documento demasiado grande",
+      "descripcion": "El payload supera el máximo de 2 MB o el documento tiene más de 1.000 líneas de detalle.",
+      "causa": "Facturas con demasiados ítems o adjuntos embebidos en base64.",
+      "solucion": "Divida el documento o envíe los adjuntos por POST /v2/attachments y referencie su ID."
+    },
+    {
+      "codigo": "NMB-4291",
+      "http": 429,
+      "nombre": "Rate limit excedido",
+      "descripcion": "Se superó el límite de solicitudes por segundo del plan contratado.",
+      "causa": "Ráfagas de solicitudes por encima de 5 req/s (Emprende), 20 req/s (Pyme) o 100 req/s (Corporativo).",
+      "solucion": "Respete el encabezado Retry-After y aplique backoff exponencial con jitter. Si el volumen es permanente, evalúe un cambio de plan."
+    },
+    {
+      "codigo": "NMB-4292",
+      "http": 429,
+      "nombre": "Cuota de emisión en pausa",
+      "descripcion": "La cuenta pausó la emisión porque el cliente activó el tope de excedentes en el portal.",
+      "causa": "Se alcanzó la cuota mensual del plan y el cliente configuró no pagar excedentes (0,02 USD por documento).",
+      "solucion": "Desactive el tope en Portal > Facturación o espere al inicio del próximo mes calendario."
+    },
+    {
+      "codigo": "NMB-5000",
+      "http": 500,
+      "nombre": "Error interno",
+      "descripcion": "Error no controlado en ledger-api.",
+      "causa": "Una falla inesperada del servicio; queda registrada con un trace_id.",
+      "solucion": "Reintente con la misma Idempotency-Key. Si persiste, abra un ticket con el trace_id de la respuesta."
+    },
+    {
+      "codigo": "NMB-5031",
+      "http": 503,
+      "nombre": "Autoridad tributaria no disponible",
+      "descripcion": "El documento fue recibido pero la autoridad tributaria (SII, SUNAT o DIAN) no responde.",
+      "causa": "Caída o mantenimiento del servicio de la autoridad tributaria del país.",
+      "solucion": "No reintente: el documento queda en estado QUEUED y tax-gateway lo reenvía automáticamente con backoff exponencial durante un máximo de 72 horas."
+    },
+    {
+      "codigo": "NMB-5032",
+      "http": 503,
+      "nombre": "Modo degradado activo",
+      "descripcion": "La plataforma opera en modo degradado y acepta documentos sin confirmar la recepción de la autoridad.",
+      "causa": "El equipo de guardia activó el feature flag ledger.degraded_mode durante un incidente.",
+      "solucion": "No requiere acción. Consulte status.nimbus.example; el documento se confirmará cuando termine el incidente."
+    },
+    {
+      "codigo": "NMB-5040",
+      "http": 504,
+      "nombre": "Tiempo de espera agotado",
+      "descripcion": "ledger-api no respondió dentro de 30 segundos.",
+      "causa": "Sobrecarga puntual o una consulta pesada a la base de datos.",
+      "solucion": "Reintente con la misma Idempotency-Key después de unos segundos; los reintentos no generan documentos duplicados."
+    }
+  ]
+}
