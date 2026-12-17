@@ -94,6 +94,12 @@ def test_evaluar_expresion(expresion: str, esperado: float) -> None:
         ("round(1, ndigits=2)", "No se permite"),
         ("(2 ** 100) ** 100", "supera"),
         ("10 ** 100 * 10 ** 100 * 10 ** 100 * 10 ** 100", "supera"),
+        # round con muchos dígitos negativos calcula 10 ** -ndigits: sin tope cuelga el proceso.
+        ("round(7, -100000000)", "decimales"),
+        ("round(7, 2.5)", "decimales"),
+        ("round(1, 2, 3)", "round"),
+        ("-(10 ** 15 * 10)", "supera"),
+        ("max(10 ** 15 * 10, 1)", "supera"),
     ],
 )
 def test_evaluar_expresion_rechaza(expresion: str, mensaje: str) -> None:

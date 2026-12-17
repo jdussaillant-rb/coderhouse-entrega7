@@ -54,7 +54,6 @@ _OPERADORES_BINARIOS: dict[type[ast.operator], Callable[[Any, Any], Any]] = {
     ast.Pow: operator.pow,
 }
 _OPERADORES_UNARIOS: dict[type[ast.unaryop], Callable[[Any], Any]] = {ast.UAdd: operator.pos, ast.USub: operator.neg}
-_FUNCIONES: dict[str, Callable[..., Any]] = {"round": round, "min": min, "max": max, "abs": abs}
 
 
 class ErrorDeCalculo(ToolException):
@@ -62,6 +61,19 @@ class ErrorDeCalculo(ToolException):
 
 
 LIMITE_MAGNITUD = 1e15
+MAX_DECIMALES = 15
+
+
+def _round(*args: Any) -> Any:
+    """``round`` con tope: con muchos decimales negativos Python calcula ``10 ** -ndigits`` y se cuelga."""
+    if not 1 <= len(args) <= 2:
+        raise ErrorDeCalculo("round admite un número y, opcional, la cantidad de decimales.")
+    if len(args) == 2 and (not isinstance(args[1], int) or abs(args[1]) > MAX_DECIMALES):
+        raise ErrorDeCalculo(f"Los decimales de round deben ser un entero entre -{MAX_DECIMALES} y {MAX_DECIMALES}.")
+    return round(*args)
+
+
+_FUNCIONES: dict[str, Callable[..., Any]] = {"round": _round, "min": min, "max": max, "abs": abs}
 
 
 def _acotar(valor: Any) -> Any:
@@ -89,14 +101,15 @@ def evaluar_expresion(expresion: str) -> float:
                 raise ErrorDeCalculo("Exponente demasiado grande (máximo 100).")
             return _acotar(_OPERADORES_BINARIOS[type(nodo.op)](izquierda, derecha))
         if isinstance(nodo, ast.UnaryOp) and type(nodo.op) in _OPERADORES_UNARIOS:
-            return _OPERADORES_UNARIOS[type(nodo.op)](evaluar(nodo.operand))
+            return _acotar(_OPERADORES_UNARIOS[type(nodo.op)](evaluar(nodo.operand)))
         if (
             isinstance(nodo, ast.Call)
             and isinstance(nodo.func, ast.Name)
             and nodo.func.id in _FUNCIONES
             and not nodo.keywords
         ):
-            return _FUNCIONES[nodo.func.id](*(evaluar(a) for a in nodo.args))
+            argumentos = [_acotar(evaluar(a)) for a in nodo.args]
+            return _acotar(_FUNCIONES[nodo.func.id](*argumentos))
         if isinstance(nodo, ast.Tuple):
             raise ErrorDeCalculo("Usa punto como separador decimal (99.5, no 99,5) y sin separador de miles.")
         raise ErrorDeCalculo(
