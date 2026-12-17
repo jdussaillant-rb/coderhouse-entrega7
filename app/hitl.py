@@ -159,14 +159,13 @@ MESES = {
 }
 # Un número seguido de su unidad ("2 h", "10 min", "130 minutos", "30 días"), sobre el texto sin tildes.
 UNIDADES = {"horas": r"(?:h|hs|hrs?|horas?)", "minutos": r"(?:min|mins|minutos?)", "dias": r"dias?"}
+# Punto de miles solo en grupos de tres cifras: "1.500" son 1500, "1.5" no son 15.
+PATRON_MILES = re.compile(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?")
 
 
 def plano(texto: str) -> str:
     """En minúsculas y sin tildes, para buscar palabras sin depender de cómo se escribieron."""
     return unicodedata.normalize("NFKD", texto.lower()).encode("ascii", "ignore").decode()
-
-
-PATRON_MILES = re.compile(r"\d{1,3}(?:\.\d{3})+(?:,\d+)?")
 
 
 def cantidades(texto: str, unidad: str) -> set[float]:

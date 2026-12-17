@@ -243,6 +243,7 @@ async def _decidir(base: BaseConocimiento, settings: Settings, consulta: str, ca
         (consulta_con(mes="noviembre (31 días)"), {"dias_del_mes": 31}, "los 31 días del mes no coinciden con el mes"),
         # El punto es decimal salvo en grupos de miles: "1.5 horas" no son 15.
         (consulta_con("1.5 horas"), {"caida_horas": 15, "caida_minutos": None}, "la caída en horas (15) no está escrita"),
+        (consulta_con("1.2345 minutos"), {"caida_minutos": 12345}, "la caída en minutos (12345) no está escrita"),
         # La unidad tiene que estar en la misma línea que el número.
         (consulta_con().replace("ACME", "4521\nminutos"), {"caida_minutos": 4521}, "la caída en minutos (4521) no está escrita"),
         (consulta_con(mes="la mayoría del mes"), {"dias_del_mes": 31},
