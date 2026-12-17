@@ -2,32 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 
 import httpx2
 import openai
 import pytest
-from fakeredis import FakeAsyncRedis
+from redis.exceptions import ConnectionError as RedisConnectionError
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.base_conocimiento import BaseConocimiento
 from app.config import Settings
+from app.errores import ERROR_INTERNO
 from app.graph import Grafo, construir_grafo, ejecutar, limite_de_pasos
 from app.hitl import RegistroCreditosRedis
-from app.jobs import PROCESANDO, AlmacenTrabajos, Mensaje
+from app.jobs import COLA, PROCESANDO, AlmacenTrabajos, Mensaje
+import app.worker
 from app.worker import MARCA_RETOMADO, consumir, procesar
 from tests.fakes import ModeloPorRol, decide
 from tests.test_grafo import RESPUESTA_OK, modelo_flujo_feliz
 from tests.test_hitl import CONSULTA_EMITIR, PROPUESTA
-
-
-@pytest.fixture
-async def almacen() -> AsyncIterator[AlmacenTrabajos]:
-    redis = FakeAsyncRedis(decode_responses=True)
-    yield AlmacenTrabajos(redis, ttl_s=3600)
-    await redis.flushall()
-    await redis.aclose()
 
 
 def armar(modelo: ModeloPorRol, base: BaseConocimiento, settings: Settings, almacen: AlmacenTrabajos, saver: InMemorySaver) -> Grafo:
@@ -64,7 +58,7 @@ def _falla_con(error: Exception) -> Callable[[], AIMessage]:
 @pytest.mark.parametrize(
     ("modelo", "mensaje"),
     [
-        (ModeloPorRol(), "AssertionError: el supervisor guionado se quedó sin decisiones"),
+        (ModeloPorRol(), ERROR_INTERNO),  # un bug: el detalle va al log, no al cliente
         (
             ModeloPorRol(
                 decisiones=[decide("finalizar")],
@@ -202,3 +196,149 @@ async def test_cinco_trabajos_corren_en_paralelo(
     assert estados == ["COMPLETED"] * 5
     # Uno solo tarda ~2 × demora; en fila serían ~10 × demora.
     assert transcurrido < 5 * demora, f"tardó {transcurrido:.2f} s: no corrieron en paralelo"
+
+
+CONSULTA = "Un cliente Pyme tuvo 130 minutos de caída en un mes de 30 días. ¿Qué crédito le corresponde?"
+
+
+async def _caido_despues_del_grafo(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, saver: InMemorySaver, modelo: ModeloPorRol, consulta: str
+) -> str:
+    """El worker corrió el grafo (checkpoint completo o pausado) y murió antes de guardar el estado."""
+    trabajo = await almacen.crear(consulta)
+    await almacen.tomar(1)
+    await almacen.transicionar(trabajo.id, "PENDING", "RUNNING")
+    await ejecutar(armar(modelo, base, settings, almacen, saver), consulta, limite_de_pasos(settings), job_id=trabajo.id)
+    assert await almacen.recuperar_huerfanos() == 1
+    return trabajo.id
+
+
+async def test_grafo_terminado_sin_guardar_se_completa_sin_volver_a_correr(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings
+) -> None:
+    saver = InMemorySaver()
+    job_id = await _caido_despues_del_grafo(almacen, base, settings, saver, modelo_flujo_feliz(), CONSULTA)
+    nuevo = ModeloPorRol()  # si volviera a correr algo, fallaría por falta de guion
+    await _procesar_siguiente(almacen, armar(nuevo, base, settings, almacen, saver), settings)
+
+    final = await almacen.obtener(job_id)
+    assert final is not None and final.estado == "COMPLETED" and final.respuesta == RESPUESTA_OK
+    assert nuevo.recibidos == {} and await almacen.redis.llen(PROCESANDO) == 0
+
+
+async def test_grafo_pausado_sin_guardar_pasa_a_esperar_aprobacion(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings
+) -> None:
+    saver = InMemorySaver()
+    modelo = modelo_flujo_feliz()
+    modelo.propuestas = [PROPUESTA]
+    job_id = await _caido_despues_del_grafo(almacen, base, settings, saver, modelo, CONSULTA_EMITIR)
+    nuevo = ModeloPorRol()
+    await _procesar_siguiente(almacen, armar(nuevo, base, settings, almacen, saver), settings)
+
+    final = await almacen.obtener(job_id)
+    assert final is not None and final.estado == "WAITING_APPROVAL" and nuevo.recibidos == {}
+    assert final.accion_pendiente is not None and final.accion_pendiente["parametros"]["porcentaje"] == 10
+    assert await almacen.redis.get(f"nota_credito:{job_id}") is None
+
+
+async def test_aprobacion_cuyo_mensaje_se_perdio_se_aplica_igual(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings
+) -> None:
+    """Pausado, el worker cae, alguien aprueba (queda en el trabajo) y el mensaje "reanudar" no llega."""
+    saver = InMemorySaver()
+    modelo = modelo_flujo_feliz()
+    modelo.propuestas = [PROPUESTA]
+    job_id = await _caido_despues_del_grafo(almacen, base, settings, saver, modelo, CONSULTA_EMITIR)
+    decision = {"aprobado": True, "comentario": "", "revisor": "ana"}
+    await almacen.transicionar(job_id, "RUNNING", "RUNNING", aprobacion=decision)
+    await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, saver), settings)
+
+    final = await almacen.obtener(job_id)
+    assert final is not None and final.estado == "COMPLETED" and final.aprobacion == decision
+    assert final.nota_credito is not None and await almacen.redis.get(f"nota_credito:{job_id}") is not None
+
+
+async def test_si_redis_no_deja_guardar_el_mensaje_queda_y_se_retoma(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saver = InMemorySaver()
+    trabajo = await almacen.crear(CONSULTA)
+    original = almacen.transicionar
+
+    async def falla_al_completar(*args: object, **kwargs: object) -> object:
+        if args[2] == "COMPLETED":
+            raise RedisConnectionError("Error 111 connecting to redis:6379")
+        return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app.worker, "ESPERAS_REDIS_S", (0.0, 0.0))
+    monkeypatch.setattr(almacen, "transicionar", falla_al_completar)
+    await _procesar_siguiente(almacen, armar(modelo_flujo_feliz(), base, settings, almacen, saver), settings)
+    atascado = await almacen.obtener(trabajo.id)
+    assert atascado is not None and atascado.estado == "RUNNING"
+    assert await almacen.redis.llen(PROCESANDO) == 1  # no se confirmó: no se pierde
+
+    monkeypatch.setattr(almacen, "transicionar", original)  # Redis volvió; el worker se reinicia
+    assert await almacen.recuperar_huerfanos() == 1
+    await _procesar_siguiente(almacen, armar(ModeloPorRol(), base, settings, almacen, saver), settings)
+    final = await almacen.obtener(trabajo.id)
+    assert final is not None and final.estado == "COMPLETED" and final.respuesta == RESPUESTA_OK
+
+
+async def test_un_fallo_transitorio_de_redis_se_reintenta(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trabajo = await almacen.crear(CONSULTA)
+    original = almacen.transicionar
+    fallas = [RedisConnectionError("pasajero")]
+
+    async def falla_una_vez(*args: object, **kwargs: object) -> object:
+        if args[2] == "COMPLETED" and fallas:
+            raise fallas.pop()
+        return await original(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(app.worker, "ESPERAS_REDIS_S", (0.0,))
+    monkeypatch.setattr(almacen, "transicionar", falla_una_vez)
+    await _procesar_siguiente(almacen, armar(modelo_flujo_feliz(), base, settings, almacen, InMemorySaver()), settings)
+    final = await almacen.obtener(trabajo.id)
+    assert final is not None and final.estado == "COMPLETED" and await almacen.redis.llen(PROCESANDO) == 0
+
+
+async def test_trabajo_que_vence_a_mitad_se_descarta_sin_tirar_el_worker(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trabajo = await almacen.crear(CONSULTA)
+    original = almacen.obtener
+
+    async def y_vence(job_id: str) -> object:
+        leido = await original(job_id)
+        await almacen.redis.delete(f"trabajo:{job_id}")  # el TTL venció justo después de leerlo
+        return leido
+
+    monkeypatch.setattr(almacen, "obtener", y_vence)
+    await _procesar_siguiente(almacen, armar(modelo_flujo_feliz(), base, settings, almacen, InMemorySaver()), settings)
+    assert await almacen.redis.llen(PROCESANDO) == 0 and await original(trabajo.id) is None
+
+
+async def test_un_error_inesperado_no_mata_al_consumidor(
+    almacen: AlmacenTrabajos, base: BaseConocimiento, settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llamadas: list[str] = []
+
+    async def procesar_roto(mensaje: Mensaje, *args: object) -> None:
+        llamadas.append(mensaje.job_id)
+        if len(llamadas) == 1:
+            raise RuntimeError("bug")
+
+    monkeypatch.setattr(app.worker, "procesar", procesar_roto)
+    await almacen.encolar(Mensaje(job_id="uno", tipo="ejecutar"))
+    await almacen.encolar(Mensaje(job_id="dos", tipo="ejecutar"))
+    parar = asyncio.Event()
+    tarea = asyncio.create_task(consumir(almacen, armar(ModeloPorRol(), base, settings, almacen, InMemorySaver()), settings, parar))
+    for _ in range(100):
+        if len(llamadas) == 2:
+            break
+        await asyncio.sleep(0.05)
+    parar.set()
+    await tarea
+    assert llamadas == ["uno", "dos"] and await almacen.redis.llen(COLA) == 0

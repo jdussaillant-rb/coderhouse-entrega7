@@ -17,7 +17,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
 
@@ -65,6 +65,13 @@ class Mensaje(BaseModel):
     job_id: str
     tipo: Literal["ejecutar", "reanudar"]
     decision: dict[str, Any] | None = None
+    # El texto tal como salió de la cola: confirmar lo borra con LREM, que compara texto exacto.
+    _crudo: str | None = PrivateAttr(default=None)
+
+    def __eq__(self, otro: object) -> bool:  # el texto crudo no cuenta: dos mensajes iguales lo son
+        return isinstance(otro, Mensaje) and self.model_dump() == otro.model_dump()
+
+    __hash__ = None  # type: ignore[assignment]  # mutable, como cualquier BaseModel
 
 
 class AlmacenTrabajos:
@@ -137,14 +144,16 @@ class AlmacenTrabajos:
         if isinstance(crudo, bytes):
             crudo = crudo.decode()
         try:
-            return Mensaje.model_validate_json(crudo)
+            mensaje = Mensaje.model_validate_json(crudo)
         except ValidationError:
             logger.warning("Mensaje inválido descartado de la cola: %.200r", crudo)
             await self.redis.lrem(PROCESANDO, 1, crudo)
             return None
+        mensaje._crudo = crudo
+        return mensaje
 
     async def confirmar(self, mensaje: Mensaje) -> None:
-        await self.redis.lrem(PROCESANDO, 1, mensaje.model_dump_json())
+        await self.redis.lrem(PROCESANDO, 1, mensaje._crudo or mensaje.model_dump_json())
 
     async def recuperar_huerfanos(self) -> int:
         """Devuelve a la cola lo que quedó en ``cola:procesando`` (el worker murió a mitad).

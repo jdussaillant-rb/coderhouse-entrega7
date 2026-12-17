@@ -1,20 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
 
 import pytest
-from fakeredis import FakeAsyncRedis
 
 from app.jobs import COLA, PROCESANDO, AlmacenTrabajos, Mensaje, TrabajoInexistenteError
-
-
-@pytest.fixture
-async def almacen() -> AsyncIterator[AlmacenTrabajos]:
-    redis = FakeAsyncRedis(decode_responses=True)
-    yield AlmacenTrabajos(redis, ttl_s=3600)
-    await redis.flushall()
-    await redis.aclose()
 
 
 async def test_crear_deja_pending_y_encola(almacen: AlmacenTrabajos) -> None:
@@ -97,4 +87,13 @@ async def test_recuperar_huerfanos_reencola(almacen: AlmacenTrabajos) -> None:
 async def test_mensaje_corrupto_se_descarta(almacen: AlmacenTrabajos) -> None:
     await almacen.redis.lpush(COLA, "no es json")
     assert await almacen.tomar(timeout_s=1) is None
+    assert await almacen.redis.llen(PROCESANDO) == 0
+
+
+async def test_confirmar_usa_el_texto_exacto_de_la_cola(almacen: AlmacenTrabajos) -> None:
+    # Otro productor pudo serializar el mismo mensaje con otro formato (espacios, orden de claves).
+    await almacen.redis.lpush(COLA, '{"tipo": "ejecutar",  "job_id": "abc"}')
+    mensaje = await almacen.tomar()
+    assert mensaje is not None and mensaje.job_id == "abc"
+    await almacen.confirmar(mensaje)
     assert await almacen.redis.llen(PROCESANDO) == 0

@@ -1,4 +1,10 @@
-"""Mensajes de una línea para los errores que llegan al cliente (sin traceback)."""
+"""Mensajes de una línea para los errores (sin traceback).
+
+``describir_error`` es para quien opera el worker (log y arranque): trae el detalle.
+``error_publico`` es lo que ve el cliente en ``GET /tasks/{id}``: solo categorías
+conocidas, porque el texto de una excepción puede traer datos de la consulta,
+rutas del contenedor o la dirección de Redis.
+"""
 
 from __future__ import annotations
 
@@ -19,8 +25,21 @@ def describir_error_de_api(error: openai.APIError) -> str:
 
 
 def describir_error(error: BaseException) -> str:
-    """Lo que se guarda en ``error`` cuando un trabajo pasa a FAILED: una línea, sin traceback."""
+    """Una línea con el tipo y el detalle, para el log del worker y los errores de arranque."""
     if isinstance(error, openai.APIError):
         return describir_error_de_api(error)
     detalle = " ".join(str(error).split())
     return f"{type(error).__name__}: {detalle}" if detalle else type(error).__name__
+
+
+ERROR_INTERNO = "Error interno al procesar el trabajo: el detalle quedó en el log del worker."
+
+
+def error_publico(error: BaseException) -> str:
+    """El mensaje que se guarda en ``error`` al pasar a FAILED (lo lee cualquiera con el ``job_id``)."""
+    if not isinstance(error, openai.APIError):
+        return ERROR_INTERNO
+    if isinstance(error, openai.AuthenticationError | openai.NotFoundError | openai.APIConnectionError | openai.RateLimitError):
+        return describir_error_de_api(error)
+    codigo = getattr(error, "status_code", None)
+    return f"La API de OpenAI devolvió un error{f' (HTTP {codigo})' if codigo else ''}: reintenta más tarde."
