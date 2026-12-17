@@ -47,7 +47,7 @@ def minutos_de_caida(horas: float | None, minutos: float | None) -> float:
 def disponibilidad_mensual(minutos_caida: float, dias_del_mes: int) -> float:
     """Disponibilidad en % de un mes con esa caída no programada (pág. 1: minutos del mes calendario)."""
     if not 28 <= dias_del_mes <= 31:
-        raise ValueError(f"{dias_del_mes} no son los días de un mes")
+        raise ValueError(f"{cifra(dias_del_mes)} no son los días de un mes")
     minutos_del_mes = dias_del_mes * 24 * 60
     if not math.isfinite(minutos_caida) or minutos_caida < 0:
         raise ValueError(f"{cifra(minutos_caida)} no son minutos de caída")
@@ -77,6 +77,10 @@ def credito_segun_sla(disponibilidad: float, plan: Plan) -> Credito:
 
 def cifra(valor: float) -> str:
     """Un número para leer: coma decimal, hasta 6 decimales; los absurdos, acotados ("1e+300")."""
+    try:
+        valor = float(valor)
+    except OverflowError:  # un entero de miles de cifras
+        return "un número enorme"
     if not math.isfinite(valor) or abs(valor) >= 1e9:
         return f"{valor:.3g}"
     return f"{valor:.6f}".rstrip("0").rstrip(".").replace(".", ",")

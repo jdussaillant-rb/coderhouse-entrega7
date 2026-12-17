@@ -232,11 +232,19 @@ async def _decidir(base: BaseConocimiento, settings: Settings, consulta: str, ca
         (consulta_con(), {"dias_del_mes": None}, "la consulta no dice los días del mes, y sin eso"),
         (consulta_con(), {"caida_minutos": None, "dias_del_mes": None}, "no dice cuánto duró la caída ni los días del mes"),
         # Datos que el detector no sacó de la consulta (por ejemplo, de la respuesta).
-        (consulta_con(), {"caida_minutos": 250}, "la caída en minutos (250) no aparece en la consulta"),
-        (consulta_con(), {"caida_horas": -1}, "la caída en horas (-1) no aparece en la consulta"),
-        (consulta_con(mes="noviembre"), {"dias_del_mes": 31}, "el mes de 31 días no aparece en la consulta"),
+        (consulta_con(), {"caida_minutos": 250}, "la caída en minutos (250) no está escrita en la consulta con cifras y su unidad"),
+        (consulta_con(), {"caida_horas": -1}, "la caída en horas (-1) no está escrita"),
+        # El número está, pero no como caída: un ID, horas y minutos cruzados, un día del mes.
+        (consulta_con().replace("ACME", "4521"), {"caida_minutos": 4521}, "la caída en minutos (4521) no está escrita"),
+        (consulta_con("2 h 10 min"), {"caida_horas": 10, "caida_minutos": 2}, "la caída en horas (10) no está escrita"),
+        (consulta_con(mes="el 28 de marzo"), {"dias_del_mes": 28}, "los 28 días del mes no coinciden con el mes que nombra la consulta"),
+        (consulta_con(mes="noviembre"), {"dias_del_mes": 31}, "los 31 días del mes no coinciden"),
+        (consulta_con(mes="la mayoría del mes"), {"dias_del_mes": 31}, "los 31 días del mes no están en la consulta"),
+        (consulta_con("una hora y 20 minutos"), {"caida_horas": 1, "caida_minutos": 20}, "la caída en horas (1) no está escrita"),
+        # "2 hermanos" no son 2 h: la unidad tiene que ser la palabra entera.
+        (consulta_con().replace("ACME", "Los 2 hermanos"), {"caida_horas": 2}, "la caída en horas (2) no está escrita"),
         # Datos que están en la consulta pero no tienen sentido.
-        (consulta_con(mes="noviembre (300 días)"), {"dias_del_mes": 300}, "los datos de caída no sirven (300 no son los días de un mes)"),
+        (consulta_con(mes="un período de 300 días"), {"dias_del_mes": 300}, "los datos de caída no sirven (300 no son los días de un mes)"),
         (consulta_con("800 horas"), {"caida_horas": 800, "caida_minutos": None},
          "los datos de caída no sirven (48000 minutos de caída superan los 43200 del mes)"),
         (consulta_con(), {"porcentaje": float("nan")}, "el porcentaje de la respuesta no es un número"),
@@ -253,6 +261,11 @@ async def test_la_regla_del_sla_decide_el_porcentaje(
     ("consulta", "cambios", "caida_min"),
     [
         (consulta_con(mes="noviembre"), {}, 130),  # los días salen del mes que nombra la consulta
+        (consulta_con(mes="Noviembre"), {}, 130),
+        (consulta_con(mes="un mes de 30 días"), {}, 130),
+        (consulta_con(), {"caida_horas": 0.0}, 130),  # el detector real suele mandar 0 en lo que no se dijo
+        (consulta_con("1.5 horas"), {"caida_horas": 1.5, "caida_minutos": None}, 90),
+        (consulta_con("2h10min"), {"caida_horas": 2, "caida_minutos": 10}, 130),
         (consulta_con("1.500 minutos", mes="febrero"), {"caida_minutos": 1500, "dias_del_mes": 28, "porcentaje": 25}, 1500),
         (consulta_con("2 h 10 min"), {"caida_horas": 2, "caida_minutos": 10}, 130),
     ],

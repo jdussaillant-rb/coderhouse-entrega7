@@ -128,8 +128,7 @@ class RegistroCreditosEnMemoria:
 
 def menciona_credito(texto: str) -> bool:
     """Filtro previo sin LLM: solo las consultas que hablan de créditos pasan por el detector."""
-    plano = unicodedata.normalize("NFKD", texto.lower()).encode("ascii", "ignore").decode()
-    return "credito" in plano
+    return "credito" in plano(texto)
 
 
 def _salidas(aportes: list[Aporte], herramienta: str) -> list[dict[str, Any]]:
@@ -158,14 +157,20 @@ MESES = {
     "enero": {31}, "febrero": {28, 29}, "marzo": {31}, "abril": {30}, "mayo": {31}, "junio": {30}, "julio": {31},
     "agosto": {31}, "septiembre": {30}, "setiembre": {30}, "octubre": {31}, "noviembre": {30}, "diciembre": {31},
 }
-PATRON_NUMERO = re.compile(r"\d[\d.,]*")
+# Un número seguido de su unidad ("2 h", "10 min", "130 minutos", "30 días"), sobre el texto sin tildes.
+UNIDADES = {"horas": r"(?:h|hs|hrs?|horas?)", "minutos": r"(?:min|mins|minutos?)", "dias": r"dias?"}
 
 
-def numeros_de(texto: str) -> set[float]:
-    """Los números de un texto, leídos con coma o punto decimal y con punto de miles ("1.500")."""
+def plano(texto: str) -> str:
+    """En minúsculas y sin tildes, para buscar palabras sin depender de cómo se escribieron."""
+    return unicodedata.normalize("NFKD", texto.lower()).encode("ascii", "ignore").decode()
+
+
+def cantidades(texto: str, unidad: str) -> set[float]:
+    """Los números que el texto escribe con esa unidad, con coma o punto decimal y con punto de miles."""
     numeros: set[float] = set()
-    for crudo in PATRON_NUMERO.findall(texto):
-        token = crudo.rstrip(".,")
+    for coincidencia in re.finditer(rf"(\d[\d.,]*)\s*{UNIDADES[unidad]}(?![a-z])", plano(texto)):
+        token = coincidencia.group(1).rstrip(".,")
         for lectura in (token.replace(",", "."), token.replace(".", "").replace(",", ".")):
             try:
                 numeros.add(float(lectura))
@@ -175,20 +180,28 @@ def numeros_de(texto: str) -> set[float]:
 
 
 def dato_ajeno_a_la_consulta(propuesta: PropuestaCredito, consulta: str) -> str | None:
-    """El primer dato de caída que el detector no sacó de la consulta (por ejemplo, de la respuesta), o ``None``.
+    """Qué dato de caída el detector no sacó de la consulta (por ejemplo, de la respuesta), o ``None``.
 
-    Las horas y minutos distintos de 0 tienen que estar escritos en la consulta. Los días también,
-    salvo que la consulta nombre un mes que tenga esos días ("en noviembre" → 30).
+    Las horas y los minutos distintos de 0 tienen que estar escritos con cifras y su unidad
+    ("2 h 10 min", "130 minutos"); un número suelto, como un ID, no cuenta. Si la consulta
+    nombra un mes, los días tienen que ser los de ese mes; si no, tienen que estar escritos
+    ("30 días"). "Una hora" o "media hora" no se reconocen: se rechaza, que es el lado seguro.
     """
-    numeros = numeros_de(consulta)
-    for nombre, valor in (("la caída en horas", propuesta.caida_horas), ("la caída en minutos", propuesta.caida_minutos)):
-        if valor and valor not in numeros:
-            return f"{nombre} ({cifra(valor)})"
+    for unidad, nombre, valor in (
+        ("horas", "la caída en horas", propuesta.caida_horas),
+        ("minutos", "la caída en minutos", propuesta.caida_minutos),
+    ):
+        if valor and valor not in cantidades(consulta, unidad):
+            return f"{nombre} ({cifra(valor)}) no está escrita en la consulta con cifras y su unidad"
     dias = propuesta.dias_del_mes
-    if dias is not None and dias not in numeros:
-        plano = unicodedata.normalize("NFKD", consulta.lower()).encode("ascii", "ignore").decode()
-        if not any(dias in posibles for mes, posibles in MESES.items() if re.search(rf"\b{mes}\b", plano)):
-            return f"el mes de {dias} días"
+    if dias is None:
+        return None
+    meses = [posibles for mes, posibles in MESES.items() if re.search(rf"\b{mes}\b", plano(consulta))]
+    if meses:
+        if not any(dias in posibles for posibles in meses):
+            return f"los {cifra(dias)} días del mes no coinciden con el mes que nombra la consulta"
+    elif dias not in cantidades(consulta, "dias"):
+        return f"los {cifra(dias)} días del mes no están en la consulta (ni como \"30 días\" ni con el nombre del mes)"
     return None
 
 
@@ -217,7 +230,7 @@ def accion_desde_propuesta(propuesta: PropuestaCredito, state: EstadoOrquestador
         return "No se registró la nota de crédito: falta el plan del cliente, y sin él no se sabe qué disponibilidad se le comprometió."
     ajeno = dato_ajeno_a_la_consulta(propuesta, state["consulta"])
     if ajeno is not None:
-        return f"No se registró la nota de crédito: {ajeno} no aparece en la consulta."
+        return f"No se registró la nota de crédito: {ajeno}."
     assert propuesta.dias_del_mes is not None  # lo garantiza el chequeo de faltantes
     try:
         caida_min = minutos_de_caida(propuesta.caida_horas, propuesta.caida_minutos)

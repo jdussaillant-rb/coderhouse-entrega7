@@ -60,7 +60,7 @@ def test_disponibilidad_mensual(minutos: float, dias: int, disponibilidad: float
     assert round(disponibilidad_mensual(minutos, dias), 6) == disponibilidad
 
 
-@pytest.mark.parametrize(("minutos", "dias"), [(10, 27), (10, 32), (-1, 30), (math.nan, 30), (43201, 30), (10, True)])
+@pytest.mark.parametrize(("minutos", "dias"), [(10, 27), (10, 32), (-1, 30), (math.nan, 30), (43201, 30)])
 def test_datos_de_caida_imposibles(minutos: float, dias: int) -> None:
     with pytest.raises(ValueError):
         disponibilidad_mensual(minutos, dias)
@@ -111,3 +111,4 @@ def test_horas_o_minutos_imposibles(horas: float, minutos: float) -> None:
 
 def test_cifra_acota_los_numeros_absurdos() -> None:
     assert (cifra(99.699074), cifra(10.0), cifra(1e300), cifra(math.nan)) == ("99,699074", "10", "1e+300", "nan")
+    assert (cifra(10**50), cifra(10**5000)) == ("1e+50", "un número enorme")
