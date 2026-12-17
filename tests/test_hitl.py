@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from typing import Any
 
 import pytest
 from fakeredis import FakeAsyncRedis
@@ -16,6 +17,8 @@ from app.hitl import (
     DecisionHumana,
     PropuestaCredito,
     TramoIlegibleError,
+    _evidencia,
+    accion_desde_propuesta,
     RegistroCreditosEnMemoria,
     RegistroCreditosRedis,
     menciona_credito,
@@ -57,7 +60,8 @@ async def test_pedido_de_emision_pausa_antes_del_efecto(base: BaseConocimiento, 
         "plan": "Pyme",
         "periodo": "noviembre",
         "porcentaje": 10,
-        "evidencia": {"valor": 99.699074, "tramos": TRAMOS},  # lo que usó el analista, para quien aprueba
+        # lo que usó el analista, para quien aprueba (un límite que falta queda en null)
+        "evidencia": {"valor": 99.699074, "tramos": [{"desde": None, **tramo} for tramo in TRAMOS]},
     }
     assert "10 %" in accion.resumen and "ACME" in accion.resumen
     assert registro.notas == {}  # nada se registró todavía
@@ -217,6 +221,17 @@ def test_porcentaje_del_tramo_usa_el_ultimo_tramo_ubicado() -> None:
     assert porcentaje_del_tramo([]) is None
 
 
+def _con_tramo(etiqueta: str, desde: float | None = 99.0, hasta: float | None = 99.9) -> list[Aporte]:
+    """Un analista que ubicó 99,7 en el tramo ``etiqueta``, con esos límites."""
+    llamada_ = LlamadaHerramienta(
+        herramienta="ubicar_en_tramo",
+        argumentos={"valor": 99.7, "tramos": [{"etiqueta": etiqueta, "desde": desde, "hasta": hasta}]},
+        resultado=json.dumps({"valor": 99.7, "tramo": etiqueta}),
+        error=False,
+    )
+    return [Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[llamada_])]
+
+
 @pytest.mark.parametrize(
     ("etiqueta", "porcentaje"),
     [
@@ -224,36 +239,34 @@ def test_porcentaje_del_tramo_usa_el_ultimo_tramo_ubicado() -> None:
         ("Crédito del 25 % sobre la factura", 25.0),
         ("desde 99,0 % hasta el compromiso del plan: 10 %", 10.0),  # etiqueta real de una corrida
         ("10 % (de 99,0 % a 99,9 %)", 10.0),
-        ("menos de 95,0 %: 50 %", 50.0),
+        ("10 % de crédito (desde 99,0 %)", 10.0),
+        ("crédito: desde 99,0 % hasta 99,9 %: 10 %", 10.0),
         ("sin crédito", 0.0),
+        ("Sin crédito (≥ 99,9 %)", 0.0),
+        ("≥ 99,9 %: sin crédito", 0.0),
+        ("sin crédito: 99,9 %", 0.0),
     ],
 )
 def test_porcentaje_del_tramo_ignora_los_limites_de_disponibilidad(etiqueta: str, porcentaje: float) -> None:
-    tramos = [{"etiqueta": etiqueta, "desde": 99.0, "hasta": 99.9}, {"etiqueta": "menos de 95,0 %: 50 %", "desde": None, "hasta": 95.0}]
-    if etiqueta.startswith("menos"):
-        tramos = tramos[1:]
-    llamada_ = LlamadaHerramienta(
-        herramienta="ubicar_en_tramo",
-        argumentos={"valor": 99.7, "tramos": tramos},
-        resultado=json.dumps({"valor": 99.7, "tramo": etiqueta}),
-        error=False,
-    )
-    aporte = Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[llamada_])
-    assert porcentaje_del_tramo([aporte]) == porcentaje
+    assert porcentaje_del_tramo(_con_tramo(etiqueta)) == porcentaje
 
 
-def test_tramo_sin_porcentaje_de_credito_no_se_adivina() -> None:
-    etiqueta = "desde 99,0 % hasta el compromiso del plan"  # otra etiqueta real: solo límites
-    llamada_ = LlamadaHerramienta(
-        herramienta="ubicar_en_tramo",
-        argumentos={"valor": 99.7, "tramos": [{"etiqueta": etiqueta, "desde": 99.0, "hasta": 99.9}]},
-        resultado=json.dumps({"valor": 99.7, "tramo": etiqueta}),
-        error=False,
-    )
-    aporte = Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[llamada_])
+def test_porcentaje_con_tramo_abierto_abajo() -> None:
+    assert porcentaje_del_tramo(_con_tramo("menos de 95,0 %: 50 %", desde=None, hasta=95.0)) == 50.0
+
+
+@pytest.mark.parametrize(
+    "etiqueta",
+    [
+        "desde 99,0 % hasta el compromiso del plan",  # otra etiqueta real: solo límites
+        "10 % de crédito o 25 %",
+        "sin crédito (antes 50 %)",
+        "sin crédito, pero 50 %",
+    ],
+)
+def test_tramo_sin_un_unico_porcentaje_de_credito_no_se_adivina(etiqueta: str) -> None:
     with pytest.raises(TramoIlegibleError):
-        porcentaje_del_tramo([aporte])
-
+        porcentaje_del_tramo(_con_tramo(etiqueta))
 
 
 async def test_texto_libre_del_modelo_se_acota_para_quien_aprueba(base: BaseConocimiento, settings: Settings) -> None:
@@ -263,3 +276,19 @@ async def test_texto_libre_del_modelo_se_acota_para_quien_aprueba(base: BaseCono
     accion = AccionCritica.model_validate(ejecucion.pendiente)
     assert "\n" not in accion.parametros["cliente"] and len(accion.parametros["cliente"]) == 100
     assert accion.parametros["periodo"] == "nov [2J" and "\x1b" not in accion.resumen
+
+
+async def test_la_evidencia_se_acota_y_el_tramo_ilegible_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:
+    tramos = [{"etiqueta": "x\n" * 100, "desde": 0, "hasta": 1}] * 30 + [{"etiqueta": "ok", "desde": "99", "hasta": True}]
+    estado: Any = {"aportes": [Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[
+        LlamadaHerramienta(herramienta="ubicar_en_tramo", argumentos={"valor": "99,7", "tramos": tramos},
+                           resultado=json.dumps({"tramo": "crédito 10 %"}), error=False),
+        LlamadaHerramienta(herramienta="ubicar_en_tramo", argumentos={"valor": 99.7, "tramos": tramos},
+                           resultado=json.dumps({"tramo": "10 % o 25 %\n" + "y" * 300}), error=False),
+    ])]}
+    motivo = accion_desde_propuesta(PROPUESTA, estado)
+    assert isinstance(motivo, str) and "no dice un único porcentaje" in motivo and "\n" not in motivo and len(motivo) < 200
+
+    evidencia = _evidencia({"valor": "99,7", "tramos": tramos, "tramo": "crédito 10 %"})
+    assert evidencia is not None and evidencia["valor"] is None and len(evidencia["tramos"]) == 10
+    assert all("\n" not in t["etiqueta"] and len(t["etiqueta"]) <= 80 for t in evidencia["tramos"])

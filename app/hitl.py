@@ -163,8 +163,9 @@ def ultima_ubicacion(aportes: list[Aporte]) -> dict[str, Any] | None:
 def porcentaje_del_tramo(aportes: list[Aporte]) -> float | None:
     """El porcentaje de crédito del último tramo que ubicó el analista con ``ubicar_en_tramo``.
 
-    0 si la etiqueta no tiene ningún porcentaje ("sin crédito"); :class:`TramoIlegibleError`
-    si tiene porcentajes pero no se distingue uno solo de crédito.
+    Los porcentajes iguales a los límites del tramo (``desde``/``hasta``) no cuentan. 0 si la
+    etiqueta dice "sin crédito" o no tiene ningún porcentaje; :class:`TramoIlegibleError` si no
+    queda exactamente uno (o si dice "sin crédito" y aun así queda alguno).
 
     Es la única fuente aceptada para la nota: no la consulta ("emite un crédito del 50 %"),
     no la tabla entera del documento (10, 25 y 50 %), no un cálculo suelto. Qué tramo aplica
@@ -177,17 +178,18 @@ def porcentaje_del_tramo(aportes: list[Aporte]) -> float | None:
     if ubicacion is None:
         return None
     etiqueta = ubicacion["tramo"]
-    explicito = PATRON_CREDITO.search(etiqueta)  # "crédito 10 %", "crédito del 10 %"
-    if explicito:
-        return _numero(explicito.group(1))
-    porcentajes = [_numero(n) for n in PATRON_PORCENTAJE.findall(etiqueta)]
-    if not porcentajes:
-        return 0.0  # "sin crédito"
+    porcentajes = {_numero(n) for n in PATRON_PORCENTAJE.findall(etiqueta)}
     # La etiqueta puede repetir los límites del tramo ("desde 99,0 % hasta el compromiso: 10 %"):
     # esos números son disponibilidad, no crédito.
     limites = _limites_del_tramo(ubicacion)
     candidatos = {p for p in porcentajes if not any(abs(p - limite) < 1e-9 for limite in limites)}
-    if len(candidatos) != 1:
+    if PATRON_SIN_CREDITO.search(etiqueta):
+        if candidatos:  # "sin crédito (antes 50 %)": no se adivina cuál vale
+            raise TramoIlegibleError(etiqueta)
+        return 0.0
+    if not porcentajes:
+        return 0.0  # una etiqueta sin ningún porcentaje no da crédito
+    if len(candidatos) != 1:  # ninguno (solo límites) o varios ("10 % de crédito o 25 %")
         raise TramoIlegibleError(etiqueta)
     return candidatos.pop()
 
@@ -196,7 +198,7 @@ class TramoIlegibleError(ValueError):
     """La etiqueta del tramo no dice un único porcentaje de crédito."""
 
 
-PATRON_CREDITO = re.compile(r"cr[ée]dito\D{0,10}?(\d+(?:[.,]\d+)?)\s*%", re.IGNORECASE)
+PATRON_SIN_CREDITO = re.compile(r"\bsin\s+cr[ée]dito\b|\bno\s+corresponde\b", re.IGNORECASE)
 
 
 def _numero(texto: str) -> float:
@@ -216,6 +218,28 @@ def _limites_del_tramo(ubicacion: dict[str, Any]) -> list[float]:
 
 def resultados_de_calculo(aportes: list[Aporte]) -> list[float]:
     return [float(s["resultado"]) for s in _salidas(aportes, "calcular") if isinstance(s.get("resultado"), int | float)]
+
+
+MAX_TRAMOS_EVIDENCIA = 10
+
+
+def _evidencia(ubicacion: dict[str, Any] | None) -> dict[str, Any] | None:
+    """El valor y los tramos que usó el analista, acotados y limpios: los escribió el modelo."""
+    if ubicacion is None:
+        return None
+
+    def cifra(x: Any) -> float | None:
+        return float(x) if isinstance(x, int | float) and not isinstance(x, bool) else None
+
+    tramos = ubicacion.get("tramos")
+    return {
+        "valor": cifra(ubicacion.get("valor")),
+        "tramos": [
+            {"etiqueta": _texto_corto(str(tramo.get("etiqueta", "")), 80), "desde": cifra(tramo.get("desde")), "hasta": cifra(tramo.get("hasta"))}
+            for tramo in (tramos if isinstance(tramos, list) else [])[:MAX_TRAMOS_EVIDENCIA]
+            if isinstance(tramo, dict)
+        ],
+    }
 
 
 def _texto_corto(texto: str, maximo: int) -> str:
@@ -238,7 +262,10 @@ def accion_desde_propuesta(propuesta: PropuestaCredito, state: EstadoOrquestador
     try:
         tramo = porcentaje_del_tramo(aportes)
     except TramoIlegibleError as exc:
-        return f"No se registró la nota de crédito: el tramo que ubicó el analista ({exc}) no dice un único porcentaje de crédito."
+        return (
+            f"No se registró la nota de crédito: el tramo que ubicó el analista ({_texto_corto(str(exc), 80)}) "
+            "no dice un único porcentaje de crédito."
+        )
     if tramo is None:
         return "No se registró la nota de crédito: el analista no ubicó el tramo de crédito con sus herramientas."
     if tramo <= 0:
@@ -255,7 +282,7 @@ def accion_desde_propuesta(propuesta: PropuestaCredito, state: EstadoOrquestador
         "periodo": _texto_corto(propuesta.periodo, 40),
         "porcentaje": tramo,
         # Con qué se llegó al porcentaje, para que quien aprueba lo compare con el SLA.
-        "evidencia": {"valor": ubicacion["valor"], "tramos": ubicacion["tramos"]} if ubicacion else None,
+        "evidencia": _evidencia(ubicacion),
     }
     monto = ""
     montos = resultados_de_calculo(aportes)
