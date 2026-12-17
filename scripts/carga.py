@@ -166,7 +166,9 @@ async def main() -> int:
     if costos:
         print(f"Costo por ejecución: promedio {statistics.mean(costos):.6f} USD · máximo {max(costos):.6f} · total {sum(costos):.6f}")
     print(f"Latencia de las trazas (Phoenix): p50 {datos['p50'] / 1000:.1f} s · p95 {datos['p95'] / 1000:.1f} s")
-    return 0 if all(t["estado"] in TERMINALES or t["estado"] == "WAITING_APPROVAL" for t in trabajos) else 1
+    # Éxito solo si todos terminaron bien (o quedaron esperando aprobación, si no se pidió aprobar).
+    esperados = {"COMPLETED"} if args.aprobar else {"COMPLETED", "WAITING_APPROVAL"}
+    return 0 if all(t["estado"] in esperados for t in trabajos) else 1
 
 
 if __name__ == "__main__":

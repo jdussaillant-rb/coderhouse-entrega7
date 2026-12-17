@@ -89,6 +89,8 @@ def evaluar_expresion(expresion: str) -> float:
         arbol = ast.parse(expresion.strip(), mode="eval")
     except SyntaxError as exc:
         raise ErrorDeCalculo(f"Expresión inválida: {expresion!r}.") from exc
+    except (RecursionError, MemoryError) as exc:  # anidamiento absurdo: un error de la herramienta, no del worker
+        raise ErrorDeCalculo("Expresión demasiado anidada.") from exc
 
     def evaluar(nodo: ast.AST) -> Any:
         if isinstance(nodo, ast.Expression):
@@ -125,6 +127,8 @@ def evaluar_expresion(expresion: str) -> float:
         raise ErrorDeCalculo("División por cero.") from exc
     except (TypeError, ValueError, OverflowError) as exc:
         raise ErrorDeCalculo(f"No se pudo evaluar {expresion!r}: {exc}.") from exc
+    except RecursionError as exc:
+        raise ErrorDeCalculo("Expresión demasiado anidada.") from exc
 
 
 def _redondear(valor: float) -> float | int:

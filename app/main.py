@@ -77,7 +77,7 @@ def crear_app(settings: Settings | None = None, redis: Redis | None = None) -> F
 
     @app.exception_handler(RedisError)
     async def redis_caido(request: Request, exc: RedisError) -> JSONResponse:
-        logger.error("Error de Redis en %s %s: %s", request.method, request.url.path, exc)
+        logger.error("Error de Redis en %s %r: %s", request.method, request.url.path, exc)  # %r: sin saltos de línea
         return JSONResponse(status_code=503, content={"detail": MENSAJE_REDIS_CAIDO})
 
     def exigir_revisor(request: Request, x_revisor_token: str = Header(default="")) -> None:

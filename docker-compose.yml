@@ -27,9 +27,11 @@ services:
 
   api:
     build: .
-    env_file: .env
+    # Solo lo que usa la API (no necesita la clave de OpenAI). Compose toma los valores del .env.
     environment:
       REDIS_URL: redis://redis:6379/0
+      JOB_TTL_S: ${JOB_TTL_S:-}
+      APROBACION_TOKEN: ${APROBACION_TOKEN:-}
     ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
     depends_on:
       redis: {condition: service_healthy}
