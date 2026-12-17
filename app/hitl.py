@@ -23,6 +23,8 @@ crítica del sistema. El flujo, después de que la validación aprueba la respue
 from __future__ import annotations
 
 import json
+import math
+import re
 import unicodedata
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -34,7 +36,7 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 from redis.asyncio import Redis
 
-from app.politica_credito import credito_segun_sla, disponibilidad_mensual
+from app.politica_credito import FUENTE, cifra, credito_segun_sla, disponibilidad_mensual, minutos_de_caida
 from app.state import Aporte, EstadoOrquestador
 
 PROMPT_DETECTOR = """Eres quien detecta si el usuario pidió emitir una nota de crédito SLA.
@@ -130,8 +132,6 @@ def menciona_credito(texto: str) -> bool:
     return "credito" in plano
 
 
-
-
 def _salidas(aportes: list[Aporte], herramienta: str) -> list[dict[str, Any]]:
     """Resultados JSON de una herramienta del analista, sin las llamadas que fallaron."""
     salidas: list[dict[str, Any]] = []
@@ -154,16 +154,41 @@ def resultados_de_calculo(aportes: list[Aporte]) -> list[float]:
     return [float(s["resultado"]) for s in _salidas(aportes, "calcular") if isinstance(s.get("resultado"), int | float)]
 
 
-def disponibilidad_segun_consulta(propuesta: PropuestaCredito) -> tuple[float, dict[str, Any]] | None:
-    """La disponibilidad del mes con la caída y los días que copió el detector de la consulta, y esos datos.
+MESES = {
+    "enero": {31}, "febrero": {28, 29}, "marzo": {31}, "abril": {30}, "mayo": {31}, "junio": {30}, "julio": {31},
+    "agosto": {31}, "septiembre": {30}, "setiembre": {30}, "octubre": {31}, "noviembre": {30}, "diciembre": {31},
+}
+PATRON_NUMERO = re.compile(r"\d[\d.,]*")
 
-    ``None`` si la consulta no los trae; ``ValueError`` si no tienen sentido (días o minutos imposibles).
-    No se acepta una disponibilidad dada como dato: en las pruebas, el detector copiaba ahí el
-    compromiso del plan o un número de la respuesta.
+
+def numeros_de(texto: str) -> set[float]:
+    """Los números de un texto, leídos con coma o punto decimal y con punto de miles ("1.500")."""
+    numeros: set[float] = set()
+    for crudo in PATRON_NUMERO.findall(texto):
+        token = crudo.rstrip(".,")
+        for lectura in (token.replace(",", "."), token.replace(".", "").replace(",", ".")):
+            try:
+                numeros.add(float(lectura))
+            except ValueError:
+                pass
+    return numeros
+
+
+def dato_ajeno_a_la_consulta(propuesta: PropuestaCredito, consulta: str) -> str | None:
+    """El primer dato de caída que el detector no sacó de la consulta (por ejemplo, de la respuesta), o ``None``.
+
+    Las horas y minutos distintos de 0 tienen que estar escritos en la consulta. Los días también,
+    salvo que la consulta nombre un mes que tenga esos días ("en noviembre" → 30).
     """
-    if propuesta.dias_del_mes is not None and (propuesta.caida_horas is not None or propuesta.caida_minutos is not None):
-        minutos = (propuesta.caida_horas or 0) * 60 + (propuesta.caida_minutos or 0)
-        return disponibilidad_mensual(minutos, propuesta.dias_del_mes), {"caida_min": minutos, "dias_del_mes": propuesta.dias_del_mes}
+    numeros = numeros_de(consulta)
+    for nombre, valor in (("la caída en horas", propuesta.caida_horas), ("la caída en minutos", propuesta.caida_minutos)):
+        if valor and valor not in numeros:
+            return f"{nombre} ({cifra(valor)})"
+    dias = propuesta.dias_del_mes
+    if dias is not None and dias not in numeros:
+        plano = unicodedata.normalize("NFKD", consulta.lower()).encode("ascii", "ignore").decode()
+        if not any(dias in posibles for mes, posibles in MESES.items() if re.search(rf"\b{mes}\b", plano)):
+            return f"el mes de {dias} días"
     return None
 
 
@@ -173,65 +198,69 @@ def _texto_corto(texto: str, maximo: int) -> str:
     return limpio if len(limpio) <= maximo else limpio[: maximo - 1] + "…"
 
 
-def _cifra(valor: float) -> str:
-    return f"{valor:.6f}".rstrip("0").rstrip(".").replace(".", ",")
-
-
 def accion_desde_propuesta(propuesta: PropuestaCredito, state: EstadoOrquestador) -> AccionCritica | str | None:
     """La acción a aprobar, un motivo para no proponerla (str) o ``None`` si no se pidió emitir nada."""
     if not propuesta.pide_emitir:
         return None
     aportes = state.get("aportes", [])
-    try:
-        datos = disponibilidad_segun_consulta(propuesta)
-    except ValueError as exc:
-        return f"No se registró la nota de crédito: los datos de caída de la consulta no sirven ({exc})."
-    if datos is None:
-        return (
-            "No se registró la nota de crédito: la consulta no dice cuánto duró la caída ni los días del mes, "
-            "y sin eso no se puede aplicar la regla del SLA."
+    faltan = [
+        dato
+        for dato, falta in (
+            ("cuánto duró la caída", propuesta.caida_horas is None and propuesta.caida_minutos is None),
+            ("los días del mes", propuesta.dias_del_mes is None),
         )
-    disponibilidad, evidencia = datos
+        if falta
+    ]
+    if faltan:
+        return f"No se registró la nota de crédito: la consulta no dice {' ni '.join(faltan)}, y sin eso no se puede aplicar la regla del SLA."
     if propuesta.plan is None:
         return "No se registró la nota de crédito: falta el plan del cliente, y sin él no se sabe qué disponibilidad se le comprometió."
+    ajeno = dato_ajeno_a_la_consulta(propuesta, state["consulta"])
+    if ajeno is not None:
+        return f"No se registró la nota de crédito: {ajeno} no aparece en la consulta."
+    assert propuesta.dias_del_mes is not None  # lo garantiza el chequeo de faltantes
     try:
-        credito = credito_segun_sla(disponibilidad, propuesta.plan)
-    except ValueError:
-        return f"No se registró la nota de crédito: la disponibilidad ({_cifra(disponibilidad)} %) no es un porcentaje."
+        caida_min = minutos_de_caida(propuesta.caida_horas, propuesta.caida_minutos)
+        disponibilidad = disponibilidad_mensual(caida_min, propuesta.dias_del_mes)
+    except ValueError as exc:
+        return f"No se registró la nota de crédito: los datos de caída no sirven ({exc})."
+    credito = credito_segun_sla(disponibilidad, propuesta.plan)  # 0 ≤ disponibilidad ≤ 100 por construcción
+    if propuesta.porcentaje is not None and not math.isfinite(propuesta.porcentaje):
+        return "No se registró la nota de crédito: el porcentaje de la respuesta no es un número."
     segun_respuesta = propuesta.porcentaje or 0.0
-    caso = f"{_cifra(round(disponibilidad, 4))} % de disponibilidad en el plan {propuesta.plan}"
+    caso = f"{cifra(disponibilidad)} % de disponibilidad en el plan {propuesta.plan}"
     if credito.porcentaje <= 0:
-        aviso = f" La respuesta decía {_cifra(segun_respuesta)} %: revísala." if segun_respuesta > 0 else ""
-        return f"No se registró ninguna nota de crédito: con {caso}, se cumple el compromiso ({_cifra(credito.compromiso)} %).{aviso}"
+        aviso = f" La respuesta decía {cifra(segun_respuesta)} %: revísala." if segun_respuesta > 0 else ""
+        return f"No se registró ninguna nota de crédito: con {caso}, se cumple el compromiso ({cifra(credito.compromiso)} %).{aviso}"
     if abs(segun_respuesta - credito.porcentaje) > 1e-6:
-        dice = f"el {_cifra(segun_respuesta)} %" if segun_respuesta > 0 else "que no corresponde crédito"
+        dice = f"el {cifra(segun_respuesta)} %" if segun_respuesta > 0 else "que no corresponde crédito"
         return (
             f"No se registró la nota de crédito: la respuesta dice {dice}, pero el SLA fija "
-            f"{_cifra(credito.porcentaje)} % para {caso}. Revisa la respuesta."
+            f"{cifra(credito.porcentaje)} % para {caso}. Revisa la respuesta."
         )
     parametros: dict[str, Any] = {
         "cliente": _texto_corto(propuesta.cliente, 100) or f"cliente del plan {propuesta.plan}",
         "plan": propuesta.plan,
         "periodo": _texto_corto(propuesta.periodo, 40),
         "porcentaje": credito.porcentaje,
-        # Lo que tiene que verificar quien aprueba: la disponibilidad es del analista; el resto, del SLA.
-        # Lo que tiene que verificar quien aprueba: los datos de la consulta; el cálculo y la regla son del código.
+        # Quien aprueba verifica los datos de la consulta; el cálculo y la regla son del código.
         "evidencia": {
-            **evidencia,
-            "disponibilidad_pct": round(disponibilidad, 4),
+            "caida_min": caida_min,
+            "dias_del_mes": propuesta.dias_del_mes,
+            "disponibilidad_pct": round(disponibilidad, 6),  # la misma precisión con la que decide la regla
             "compromiso_pct": credito.compromiso,
             "regla": credito.regla,
-            "fuente": "05_sla_clientes.pdf, págs. 2 y 3",
+            "fuente": FUENTE,
         },
     }
     monto = ""
     montos = resultados_de_calculo(aportes)
     if propuesta.monto_usd is not None and any(abs(propuesta.monto_usd - m) <= 0.005 for m in montos):
         parametros["monto_usd"] = propuesta.monto_usd
-        monto = f" ({_cifra(propuesta.monto_usd)} USD)"
+        monto = f" ({cifra(propuesta.monto_usd)} USD)"
     periodo = f" de {parametros['periodo']}" if parametros["periodo"] else ""
     return AccionCritica(
-        resumen=f"Emitir una nota de crédito del {_cifra(credito.porcentaje)} %{monto} sobre la factura{periodo} "
+        resumen=f"Emitir una nota de crédito del {cifra(credito.porcentaje)} %{monto} sobre la factura{periodo} "
         f"para {parametros['cliente']}.",
         motivo="Registrar un crédito tiene efecto en la facturación del cliente: requiere aprobación humana.",
         parametros=parametros,

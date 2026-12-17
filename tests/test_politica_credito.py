@@ -6,7 +6,16 @@ from pathlib import Path
 import pytest
 from pypdf import PdfReader
 
-from app.politica_credito import COMPROMISO_PCT, TOPE_PCT, TRAMOS_CREDITO, Plan, credito_segun_sla, disponibilidad_mensual
+from app.politica_credito import (
+    COMPROMISO_PCT,
+    TOPE_PCT,
+    TRAMOS_CREDITO,
+    Plan,
+    cifra,
+    credito_segun_sla,
+    disponibilidad_mensual,
+    minutos_de_caida,
+)
 
 SLA = Path(__file__).resolve().parent.parent / "data" / "05_sla_clientes.pdf"
 
@@ -51,21 +60,54 @@ def test_disponibilidad_mensual(minutos: float, dias: int, disponibilidad: float
     assert round(disponibilidad_mensual(minutos, dias), 6) == disponibilidad
 
 
-@pytest.mark.parametrize(("minutos", "dias"), [(10, 27), (10, 32), (-1, 30), (math.nan, 30)])
+@pytest.mark.parametrize(("minutos", "dias"), [(10, 27), (10, 32), (-1, 30), (math.nan, 30), (43201, 30), (10, True)])
 def test_datos_de_caida_imposibles(minutos: float, dias: int) -> None:
     with pytest.raises(ValueError):
         disponibilidad_mensual(minutos, dias)
 
 
 def test_la_regla_dice_lo_mismo_que_el_pdf() -> None:
-    """Si el SLA cambia, este test falla antes de que se emita una nota con la regla vieja."""
+    """Si el SLA cambia, este test falla antes de que se emita una nota con la regla vieja.
+
+    Los textos que se buscan en el PDF se arman desde las constantes, no se copian a mano.
+    """
     paginas = PdfReader(SLA).pages
     p2, p3 = (" ".join(paginas[i].extract_text().split()) for i in (1, 2))
 
     for plan, compromiso in COMPROMISO_PCT.items():
-        assert f"{plan} {f'{compromiso:g}'.replace('.', ',')} %" in p2
-    assert "Desde 99,0 % hasta el compromiso del plan 10 %" in p3
-    assert "Desde 95,0 % hasta menos de 99,0 % 25 %" in p3
-    assert "Menos de 95,0 % 50 %" in p3
-    assert [(d, c) for d, c, _ in TRAMOS_CREDITO] == [(99.0, 10.0), (95.0, 25.0), (0.0, 50.0)]
-    assert TOPE_PCT == {"Emprende": 10.0} and "plan Emprende reciben como máximo un crédito del 10 %" in p3
+        assert f"{plan} {cifra(compromiso)} %" in p2
+    anterior: float | None = None
+    for desde, porcentaje, texto in TRAMOS_CREDITO:
+        # El texto de cada tramo dice sus límites y su crédito, y así aparece en la tabla del PDF.
+        assert texto.endswith(f": {cifra(porcentaje)} %")
+        limite = f"desde {cifra(desde)},0 %" if desde else f"menos de {cifra(anterior or 0)},0 %"
+        assert texto.startswith(limite)
+        fila = texto.replace(": ", " ")
+        assert fila[0].upper() + fila[1:] in p3
+        anterior = desde
+    for plan, tope in TOPE_PCT.items():
+        assert f"plan {plan} reciben como máximo un crédito del {cifra(tope)} %" in p3
+
+
+def test_la_regla_dice_cuando_aplica_el_tope() -> None:
+    credito = credito_segun_sla(97.0, "Emprende")
+    assert credito.regla == "desde 95,0 % hasta menos de 99,0 %: 25 %, con el tope del plan Emprende: 10 %"
+    assert "tope" not in credito_segun_sla(97.0, "Pyme").regla
+
+
+@pytest.mark.parametrize(
+    ("horas", "minutos", "esperado"),
+    [(2, 10, 130), (None, 130, 130), (21, None, 1260), (0, 0, 0)],
+)
+def test_minutos_de_caida(horas: float | None, minutos: float | None, esperado: float) -> None:
+    assert minutos_de_caida(horas, minutos) == esperado
+
+
+@pytest.mark.parametrize(("horas", "minutos"), [(-1, 130), (2, -10), (math.nan, 0), (0, math.inf)])
+def test_horas_o_minutos_imposibles(horas: float, minutos: float) -> None:
+    with pytest.raises(ValueError):
+        minutos_de_caida(horas, minutos)
+
+
+def test_cifra_acota_los_numeros_absurdos() -> None:
+    assert (cifra(99.699074), cifra(10.0), cifra(1e300), cifra(math.nan)) == ("99,699074", "10", "1e+300", "nan")

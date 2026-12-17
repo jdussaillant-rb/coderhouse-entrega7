@@ -21,9 +21,8 @@ from app.hitl import (
     RegistroCreditosRedis,
     menciona_credito,
 )
-from app.state import Aporte, LlamadaHerramienta
 from tests.fakes import ModeloPorRol, decide, llamada, pide
-from tests.test_grafo import RESPUESTA_OK, TRAMOS, modelo_flujo_feliz
+from tests.test_grafo import RESPUESTA_OK, modelo_flujo_feliz
 
 CONSULTA_EMITIR = "El cliente ACME (plan Pyme) tuvo 130 minutos de caída en noviembre (30 días). Calcula el crédito y emítelo."
 PROPUESTA = PropuestaCredito(
@@ -62,10 +61,10 @@ async def test_pedido_de_emision_pausa_antes_del_efecto(base: BaseConocimiento, 
         "evidencia": {  # lo que ve quien aprueba: los datos de la consulta, el cálculo y la regla del SLA
             "caida_min": 130,
             "dias_del_mes": 30,
-            "disponibilidad_pct": 99.6991,
+            "disponibilidad_pct": 99.699074,
             "compromiso_pct": 99.9,
             "regla": "desde 99,0 % hasta el compromiso del plan: 10 %",
-            "fuente": "05_sla_clientes.pdf, págs. 2 y 3",
+            "fuente": "05_sla_clientes.pdf, págs. 1 a 3",
         },
     }
     assert "10 %" in accion.resumen and "ACME" in accion.resumen
@@ -166,7 +165,7 @@ async def test_el_usuario_no_puede_dictar_el_porcentaje(base: BaseConocimiento, 
     modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update={"porcentaje": 50}))
     grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
     ejecucion = await ejecutar(grafo, consulta, limite_de_pasos(settings), job_id="job-5")
-    assert ejecucion.pendiente is None and "la respuesta dice el 50 %, pero el SLA fija 10 % para 99,6991 % de disponibilidad en el plan Pyme" in ejecucion.respuesta
+    assert ejecucion.pendiente is None and "la respuesta dice el 50 %, pero el SLA fija 10 % para 99,699074 % de disponibilidad en el plan Pyme" in ejecucion.respuesta
 
 
 async def test_sin_credito_que_corresponda_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:
@@ -210,26 +209,59 @@ async def test_texto_libre_del_modelo_se_acota_para_quien_aprueba(base: BaseCono
     assert accion.parametros["periodo"] == "nov [2J" and "\x1b" not in accion.resumen
 
 
+def consulta_con(caida: str = "130 minutos", plan: str = "Pyme", mes: str = "noviembre (30 días)") -> str:
+    return f"El cliente ACME (plan {plan}) tuvo {caida} de caída en {mes}. Calcula el crédito y emítelo."
+
+
+async def _decidir(base: BaseConocimiento, settings: Settings, consulta: str, cambios: dict[str, Any]) -> Any:
+    modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update=cambios))
+    return await ejecutar(construir_grafo(modelo, base, settings), consulta, limite_de_pasos(settings))
+
+
 @pytest.mark.parametrize(
-    ("cambios", "esperado"),
+    ("consulta", "cambios", "esperado"),
     [
-        # 25 min en un mes de 30 días: 99,94 %, cumple el compromiso Pyme (99,9 %) aunque la respuesta diga 10 %.
-        ({"caida_minutos": 25}, "con 99,9421 % de disponibilidad en el plan Pyme, se cumple el compromiso (99,9 %). La respuesta decía 10 %"),
+        # 25 min en 30 días: 99,94 %, cumple el compromiso Pyme (99,9 %) aunque la respuesta diga 10 %.
+        (consulta_con("25 minutos"), {"caida_minutos": 25},
+         "con 99,94213 % de disponibilidad en el plan Pyme, se cumple el compromiso (99,9 %). La respuesta decía 10 %"),
         # Emprende tiene tope del 10 %: un 25 % bien ubicado en la tabla general no corresponde.
-        ({"plan": "Emprende", "caida_horas": 21, "caida_minutos": 36, "porcentaje": 25}, "el SLA fija 10 % para 97 % de disponibilidad en el plan Emprende"),
-        ({"plan": None}, "falta el plan del cliente"),
-        ({"caida_minutos": None}, "la consulta no dice cuánto duró la caída ni los días del mes"),
-        ({"dias_del_mes": None}, "la consulta no dice cuánto duró la caída ni los días del mes"),
-        ({"dias_del_mes": 300}, "los datos de caída de la consulta no sirven (300 no son los días de un mes)"),
-        ({"caida_minutos": -5}, "los datos de caída de la consulta no sirven (-5 no son minutos de caída)"),
+        (consulta_con("21 h 36 min", "Emprende"), {"plan": "Emprende", "caida_horas": 21, "caida_minutos": 36, "porcentaje": 25},
+         "el SLA fija 10 % para 97 % de disponibilidad en el plan Emprende"),
+        (consulta_con(), {"plan": None}, "falta el plan del cliente"),
+        (consulta_con(), {"caida_minutos": None}, "la consulta no dice cuánto duró la caída, y sin eso"),
+        (consulta_con(), {"dias_del_mes": None}, "la consulta no dice los días del mes, y sin eso"),
+        (consulta_con(), {"caida_minutos": None, "dias_del_mes": None}, "no dice cuánto duró la caída ni los días del mes"),
+        # Datos que el detector no sacó de la consulta (por ejemplo, de la respuesta).
+        (consulta_con(), {"caida_minutos": 250}, "la caída en minutos (250) no aparece en la consulta"),
+        (consulta_con(), {"caida_horas": -1}, "la caída en horas (-1) no aparece en la consulta"),
+        (consulta_con(mes="noviembre"), {"dias_del_mes": 31}, "el mes de 31 días no aparece en la consulta"),
+        # Datos que están en la consulta pero no tienen sentido.
+        (consulta_con(mes="noviembre (300 días)"), {"dias_del_mes": 300}, "los datos de caída no sirven (300 no son los días de un mes)"),
+        (consulta_con("800 horas"), {"caida_horas": 800, "caida_minutos": None},
+         "los datos de caída no sirven (48000 minutos de caída superan los 43200 del mes)"),
+        (consulta_con(), {"porcentaje": float("nan")}, "el porcentaje de la respuesta no es un número"),
     ],
 )
 async def test_la_regla_del_sla_decide_el_porcentaje(
-    base: BaseConocimiento, settings: Settings, cambios: dict[str, Any], esperado: str
+    base: BaseConocimiento, settings: Settings, consulta: str, cambios: dict[str, Any], esperado: str
 ) -> None:
-    modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update=cambios))
-    ejecucion = await ejecutar(construir_grafo(modelo, base, settings), CONSULTA_EMITIR, limite_de_pasos(settings))
+    ejecucion = await _decidir(base, settings, consulta, cambios)
     assert ejecucion.pendiente is None and esperado in ejecucion.respuesta
+
+
+@pytest.mark.parametrize(
+    ("consulta", "cambios", "caida_min"),
+    [
+        (consulta_con(mes="noviembre"), {}, 130),  # los días salen del mes que nombra la consulta
+        (consulta_con("1.500 minutos", mes="febrero"), {"caida_minutos": 1500, "dias_del_mes": 28, "porcentaje": 25}, 1500),
+        (consulta_con("2 h 10 min"), {"caida_horas": 2, "caida_minutos": 10}, 130),
+    ],
+)
+async def test_datos_de_la_consulta_que_se_aceptan(
+    base: BaseConocimiento, settings: Settings, consulta: str, cambios: dict[str, Any], caida_min: float
+) -> None:
+    ejecucion = await _decidir(base, settings, consulta, cambios)
+    assert AccionCritica.model_validate(ejecucion.pendiente).parametros["evidencia"]["caida_min"] == caida_min
 
 
 async def test_la_disponibilidad_la_calcula_el_codigo_no_el_analista(base: BaseConocimiento, settings: Settings) -> None:
@@ -240,6 +272,6 @@ async def test_la_disponibilidad_la_calcula_el_codigo_no_el_analista(base: BaseC
         AIMessage("- Disponibilidad: 99.42 %"),
     ]
     modelo.guiones["sintetizador"] = [AIMessage("Disponibilidad 99,42 %: crédito del 10 % [05_sla_clientes.pdf#p3].")]
-    ejecucion = await ejecutar(construir_grafo(modelo, base, settings), CONSULTA_EMITIR, limite_de_pasos(settings))
+    ejecucion = await ejecutar(construir_grafo(modelo, base, settings), consulta_con("2 h 10 min"), limite_de_pasos(settings))
     evidencia = AccionCritica.model_validate(ejecucion.pendiente).parametros["evidencia"]
-    assert (evidencia["caida_min"], evidencia["disponibilidad_pct"]) == (130, 99.6991)
+    assert (evidencia["caida_min"], evidencia["disponibilidad_pct"]) == (130, 99.699074)

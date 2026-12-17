@@ -1,10 +1,11 @@
-"""La regla de créditos del SLA (``data/05_sla_clientes.pdf``, págs. 2 y 3), en código.
+"""La regla de créditos del SLA (``data/05_sla_clientes.pdf``, págs. 1 a 3), en código.
 
 Emitir una nota de crédito toca la facturación del cliente, así que el porcentaje no se
-toma de lo que escribió un modelo: el analista calcula la disponibilidad con sus
-herramientas, el detector propone un porcentaje y esta regla dice cuál corresponde.
-Si no coinciden, no se propone nada. ``tests/test_politica_credito.py`` comprueba que el
-PDF siga diciendo lo mismo que estas constantes.
+toma de lo que escribió un modelo. El detector copia de la consulta la caída y los días
+del mes, este módulo calcula la disponibilidad y el crédito que corresponde, y la nota
+se propone solo si coincide con el porcentaje de la respuesta.
+``tests/test_politica_credito.py`` comprueba que el PDF siga diciendo lo mismo que
+estas constantes.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ TRAMOS_CREDITO: tuple[tuple[float, float, str], ...] = (
 )
 # Pág. 3: "Los clientes del plan Emprende reciben como máximo un crédito del 10 %".
 TOPE_PCT: dict[Plan, float] = {"Emprende": 10.0}
+FUENTE = "05_sla_clientes.pdf, págs. 1 a 3"
 
 
 @dataclass(frozen=True)
@@ -34,13 +36,24 @@ class Credito:
     regla: str
 
 
+def minutos_de_caida(horas: float | None, minutos: float | None) -> float:
+    """Horas y minutos de caída, como los escribe la consulta, en minutos. ``ValueError`` si alguno es imposible."""
+    for nombre, valor in (("horas", horas), ("minutos", minutos)):
+        if valor is not None and (not math.isfinite(valor) or valor < 0):
+            raise ValueError(f"{cifra(valor)} no son {nombre} de caída")
+    return (horas or 0) * 60 + (minutos or 0)
+
+
 def disponibilidad_mensual(minutos_caida: float, dias_del_mes: int) -> float:
     """Disponibilidad en % de un mes con esa caída no programada (pág. 1: minutos del mes calendario)."""
     if not 28 <= dias_del_mes <= 31:
         raise ValueError(f"{dias_del_mes} no son los días de un mes")
+    minutos_del_mes = dias_del_mes * 24 * 60
     if not math.isfinite(minutos_caida) or minutos_caida < 0:
-        raise ValueError(f"{minutos_caida} no son minutos de caída")
-    return 100 * (1 - minutos_caida / (dias_del_mes * 24 * 60))
+        raise ValueError(f"{cifra(minutos_caida)} no son minutos de caída")
+    if minutos_caida > minutos_del_mes:
+        raise ValueError(f"{cifra(minutos_caida)} minutos de caída superan los {minutos_del_mes} del mes")
+    return 100 * (1 - minutos_caida / minutos_del_mes)
 
 
 def credito_segun_sla(disponibilidad: float, plan: Plan) -> Credito:
@@ -54,13 +67,16 @@ def credito_segun_sla(disponibilidad: float, plan: Plan) -> Credito:
     valor = round(disponibilidad, 6)
     compromiso = COMPROMISO_PCT[plan]
     if valor >= compromiso:
-        return Credito(0.0, compromiso, f"cumple el compromiso del plan {plan} ({_cifra(compromiso)} %): sin crédito")
+        return Credito(0.0, compromiso, f"cumple el compromiso del plan {plan} ({cifra(compromiso)} %): sin crédito")
     porcentaje, regla = next((pct, texto) for desde, pct, texto in TRAMOS_CREDITO if valor >= desde)
     tope = TOPE_PCT.get(plan)
     if tope is not None and porcentaje > tope:
-        porcentaje, regla = tope, f"{regla}, con el tope del plan {plan}: {_cifra(tope)} %"
+        porcentaje, regla = tope, f"{regla}, con el tope del plan {plan}: {cifra(tope)} %"
     return Credito(porcentaje, compromiso, regla)
 
 
-def _cifra(valor: float) -> str:
-    return f"{valor:g}".replace(".", ",")
+def cifra(valor: float) -> str:
+    """Un número para leer: coma decimal, hasta 6 decimales; los absurdos, acotados ("1e+300")."""
+    if not math.isfinite(valor) or abs(valor) >= 1e9:
+        return f"{valor:.3g}"
+    return f"{valor:.6f}".rstrip("0").rstrip(".").replace(".", ",")
