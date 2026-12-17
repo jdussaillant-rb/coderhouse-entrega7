@@ -1,0 +1,54 @@
+# Redis + Phoenix + API + worker. Todos los puertos quedan solo en 127.0.0.1.
+#   cp .env.example .env   # completar OPENAI_API_KEY
+#   docker compose up -d --build
+# API en http://localhost:8000 (API_PORT para cambiarlo) y Phoenix en http://localhost:6006.
+
+services:
+  redis:
+    # Redis 8 trae JSON y el Query Engine, que necesita el checkpointer de LangGraph.
+    image: redis:8
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["127.0.0.1:${REDIS_PORT:-6379}:6379"]
+    volumes: [redis-data:/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+
+  phoenix:
+    image: arizephoenix/phoenix:version-23.0.0
+    environment:
+      # Phoenix 23 trae autenticación activada: sin esto rechaza las trazas con 401.
+      # Uso local; ver README.
+      PHOENIX_ENABLE_AUTH: "false"
+    ports: ["127.0.0.1:6006:6006"]
+    volumes: [phoenix-data:/root/.phoenix]
+
+  api:
+    build: .
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+    depends_on:
+      redis: {condition: service_healthy}
+
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379/0
+      PHOENIX_COLLECTOR_ENDPOINT: http://phoenix:6006
+    volumes: [vectorstore:/app/vectorstore]
+    depends_on:
+      redis: {condition: service_healthy}
+      phoenix: {condition: service_started}
+    stop_grace_period: 30s
+    restart: unless-stopped  # si falla al arrancar (red, índice), Docker lo vuelve a levantar
+
+volumes:
+  redis-data:
+  phoenix-data:
+  vectorstore:

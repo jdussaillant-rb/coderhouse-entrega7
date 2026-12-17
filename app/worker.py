@@ -157,8 +157,11 @@ async def _main() -> int:
     except (ConfiguracionInvalidaError, FaltaVariableError, SinDocumentosError) as exc:
         print(exc, file=sys.stderr)
         return 1
-    except (RedisError, OSError) as exc:
+    except RedisError as exc:
         print(f"No se pudo conectar con Redis ({describir_error(exc)}): revisa REDIS_URL.", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 - al arrancar (índice, red, OpenAI): una línea, sin traceback
+        print(f"No se pudo iniciar el worker: {describir_error(exc)}", file=sys.stderr)
         return 1
     return 0
 

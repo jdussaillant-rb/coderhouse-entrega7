@@ -1,0 +1,10 @@
+.env
+.venv
+.git
+vectorstore
+tests
+screenshots
+scripts
+**/__pycache__
+.mypy_cache
+.pytest_cache
