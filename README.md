@@ -22,7 +22,7 @@ curl localhost:8000/tasks/<job_id>    # estado, respuesta, ruta del grafo, acci�
 curl -X POST localhost:8000/tasks/<job_id>/approve -H 'Content-Type: application/json' \
   -d '{"aprobado": true, "revisor": "ana", "comentario": "Caída confirmada en el monitoreo."}'
 python scripts/carga.py               # las 5 peticiones concurrentes, con costo y p95 de Phoenix
-pytest -q && mypy                     # 147 tests sin red ni API key · tipado strict
+pytest -q && mypy                     # 170 tests sin red ni API key (+1 con Redis real) · tipado strict
 ```
 
 ## Qué hace cada parte
@@ -31,14 +31,14 @@ pytest -q && mypy                     # 147 tests sin red ni API key · tipado s
 |---|---|
 | [`app/main.py`](app/main.py) | `POST /tasks` (202 + `job_id`), `GET /tasks/{id}`, `POST /tasks/{id}/approve` y `GET /health`. Solo hace llamadas async a Redis; si Redis no responde, devuelve 503 con un mensaje de una línea. |
 | [`app/jobs.py`](app/jobs.py) | Estado del trabajo en `trabajo:{id}` (`PENDING → RUNNING → WAITING_APPROVAL → RUNNING → COMPLETED \| FAILED`) y la cola. Las transiciones usan `WATCH`/`MULTI`: de tres aprobaciones simultáneas, una gana y dos reciben 409. |
-| [`app/worker.py`](app/worker.py) | 5 consumidores (`asyncio`) toman mensajes con `BLMOVE` hacia una lista de "en proceso". Cualquier excepción deja el trabajo en `FAILED` con el error en una línea; el mensaje se confirma igual. |
+| [`app/worker.py`](app/worker.py) | 5 consumidores (`asyncio`) toman mensajes con `BLMOVE` hacia una lista de "en proceso". Cualquier excepción del grafo deja el trabajo en `FAILED`. El cliente ve un mensaje fijo (los errores de OpenAI, con su causa) y el detalle queda en el log. El mensaje se confirma solo cuando el estado quedó guardado. |
 | [`app/hitl.py`](app/hitl.py) · [`app/graph.py`](app/graph.py) | Grafo de la PE6 + `detectar_accion` → `aprobacion_humana` (`interrupt()`) → `ejecutar_accion`. El checkpointer es `AsyncRedisSaver`, con `thread_id = job_id`. |
 | [`app/observability.py`](app/observability.py) | `LangChainInstrumentor` de OpenInference hacia Phoenix. Cada trabajo es una sesión (`session.id = job_id`), así que la pausa y la reanudación quedan juntas. |
 | `app/agents/`, `app/validation.py`, … | El orquestador de la PE6, con un solo cambio: la calculadora del analista ahora acota `round` y los resultados de funciones (`round(7, -10**8)` colgaba el proceso). |
 
-**Por qué así.** El grafo corre en otro proceso, así que un trabajo lento no frena a la API. Con 5 trabajos a la vez medí el atraso del event loop del worker: p50 0,2 ms, p99 2,6 ms, máximo 35 ms. Si el worker muere a mitad de un trabajo, el mensaje sigue en la lista "en proceso" y el checkpoint en Redis. Lo probé con `docker compose kill worker` en pleno trabajo: al volver, el worker avisó "Recuperados 1 mensajes", siguió desde el último checkpoint sin repetir el primer supervisor y terminó en COMPLETED. La ruta de un trabajo retomado empieza con `↻ retomado`. Con una API key inválida, el trabajo queda así: `{"estado": "FAILED", "error": "OpenAI rechazó la API key: revisa OPENAI_API_KEY en .env."}`.
+**Por qué así.** El grafo corre en otro proceso, así que un trabajo lento no frena a la API. Con 5 trabajos a la vez, `python -m scripts.atraso_event_loop` midió el atraso del event loop del worker: p50 0,3 ms y p99 11,6 ms. El máximo (183 ms) fue al arrancar; durante la carga, no pasó de 24 ms. Si el worker muere a mitad de un trabajo, el mensaje sigue en la lista "en proceso" y el checkpoint en Redis. Lo probé con `docker compose kill worker` en pleno trabajo: al volver, el worker avisó "Recuperados 1 mensajes", siguió desde el último checkpoint sin repetir el primer supervisor y terminó en COMPLETED. La ruta de un trabajo retomado empieza con `↻ retomado`. Si Redis falla al guardar el resultado, se reintenta, y si sigue caído, el mensaje queda en proceso. Con una API key inválida, el trabajo queda así: `{"estado": "FAILED", "error": "OpenAI rechazó la API key: revisa OPENAI_API_KEY en .env."}`.
 
-**Aprobación humana.** Elegí como acción crítica la emisión de una nota de crédito, porque toca la facturación del cliente. Solo se propone si la consulta la pide, si la respuesta pasó la validación y si el porcentaje coincide con el tramo que ubicó el analista con su herramienta; el usuario no puede dictar un 50 %. Al aprobar, `Command(resume=decisión)` sigue desde el checkpoint y registra la nota (`SET NX`, así que un reintento no la duplica). Si `APROBACION_TOKEN` está definido, `approve` exige el header `X-Revisor-Token`.
+**Aprobación humana.** Elegí como acción crítica la emisión de una nota de crédito, porque toca la facturación del cliente. Solo se propone si la consulta la pide, si la respuesta pasó la validación y si el porcentaje coincide con el tramo que ubicó el analista con su herramienta: pedir "emite un 50 %" no alcanza. Es un chequeo de coherencia, no una garantía, porque los tramos los escribe el analista. El control es quien aprueba, que ve en `parametros.evidencia` el valor y los tramos usados. En una corrida real, esa evidencia mostró un tramo del 10 % que llegaba "hasta 100" y no hasta 99,9 %, y la rechacé con ese comentario. Al aprobar, `Command(resume=decisión)` sigue desde el checkpoint y registra la nota (`SET NX`, así que un reintento no la duplica). Si `APROBACION_TOKEN` está definido, `approve` exige el header `X-Revisor-Token`.
 
 ## Resultados: 5 peticiones concurrentes
 
@@ -84,9 +84,9 @@ Capturas en [`screenshots/`](screenshots): [trazas de la corrida](screenshots/01
 
 ## Limitaciones
 
-- **La aprobación humana casi nunca llega a pedirse.** De 8 ejecuciones reales de una consulta que pide emitir el crédito, 2 se pausaron y se aprobaron. 5 no pasaron la validación de la PE6, porque el sintetizador citó "[aporte 2]" como si fuera un documento; en esos casos la nota no se propone y ahora la respuesta lo avisa. La octava calculó mal (302 %) y concluyó que no correspondía crédito. Es la limitación de corchetes que ya anoté en la PE6, que ahora además bloquea la acción.
+- **La aprobación humana rara vez llega a pedirse.** De 15 ejecuciones reales de una consulta que pide emitir el crédito, 4 se pausaron: 3 las aprobé y 1 la rechacé. 9 no pasaron la validación de la PE6, porque el sintetizador citó "[aporte 2]" o "[cálculo]" como si fueran documentos; en esos casos la nota no se propone y la respuesta lo avisa. Una calculó mal (302 %) y concluyó que no correspondía crédito. Otra no se propuso por un error al leer la etiqueta del tramo ("desde 99,0 % … : 10 %" se leía como 99 %), que ya corregí. Es la limitación de corchetes que ya anoté en la PE6, que ahora además bloquea la acción.
 - **Un solo proceso worker.** `recuperar_huerfanos` devuelve a la cola todo lo que está "en proceso" al arrancar; para varios workers haría falta una lista por worker.
-- **Sin autenticación**, salvo el token opcional de `approve`. Phoenix corre con `PHOENIX_ENABLE_AUTH=false`, y todos los puertos quedan en `127.0.0.1`: es para uso local.
+- **Sin autenticación ni límite de pedidos**, salvo el token opcional de `approve`: un bucle de `POST /tasks` gasta tokens de OpenAI. Redis no tiene contraseña y Phoenix corre con `PHOENIX_ENABLE_AUTH=false`. Todos los puertos quedan en `127.0.0.1`, así que es solo para uso local.
 - La nota de crédito es una clave en Redis, no un sistema de facturación. No hay registro de clientes contra el cual validar el nombre y el plan: eso lo revisa quien aprueba.
 - Los trabajos y los checkpoints vencen a los 7 días (`JOB_TTL_S`).
 
