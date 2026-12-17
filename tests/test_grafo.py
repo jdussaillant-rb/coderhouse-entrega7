@@ -239,11 +239,11 @@ async def test_peor_camino_termina_dentro_del_limite(base: BaseConocimiento) -> 
     assert "⚠ Validación automática no superada" in ejecucion.respuesta
 
 
-def test_readme_tiene_el_diagrama_del_grafo(base: BaseConocimiento, settings: Settings) -> None:
-    readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+def test_docs_tiene_el_diagrama_del_grafo(base: BaseConocimiento, settings: Settings) -> None:
+    doc = (Path(__file__).resolve().parent.parent / "docs" / "grafo.md").read_text(encoding="utf-8")
     mermaid = construir_grafo(ModeloPorRol(), base, settings).get_graph().draw_mermaid()
     cuerpo = mermaid.split("---\n", 2)[2].strip()  # sin el bloque de configuración inicial
-    assert f"```mermaid\n{cuerpo}\n```" in readme
+    assert f"```mermaid\n{cuerpo}\n```" in doc
 
 
 async def test_refinar_le_pasa_al_especialista_su_aporte_anterior(base: BaseConocimiento, settings: Settings) -> None:
