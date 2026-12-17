@@ -70,7 +70,8 @@ async def test_aprobar_registra_la_nota(base: BaseConocimiento, settings: Settin
     nota = registro.notas[job_id]
     assert ejecucion.nota_credito == nota["id"] and nota["id"].startswith("NC-")
     assert (nota["porcentaje"], nota["cliente"], nota["aprobada_por"]) == (10, "ACME", "ana")
-    assert ejecucion.respuesta.startswith(RESPUESTA_OK) and f"Nota de crédito {nota['id']} registrada" in ejecucion.respuesta
+    assert ejecucion.respuesta.startswith(RESPUESTA_OK)
+    assert ejecucion.respuesta.endswith(f"Nota de crédito {nota['id']} registrada: 10 % sobre la factura de noviembre para ACME.")
     assert "aprobación humana: aprobada" in formatear_traza(ejecucion)
 
 

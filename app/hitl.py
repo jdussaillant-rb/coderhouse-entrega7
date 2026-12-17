@@ -193,7 +193,7 @@ def accion_desde_propuesta(propuesta: PropuestaCredito, state: EstadoOrquestador
         monto = f" ({_cifra(propuesta.monto_usd)} USD)"
     periodo = f" de {propuesta.periodo}" if propuesta.periodo else ""
     return AccionCritica(
-        resumen=f"Emitir nota de crédito del {_cifra(tramo)} %{monto} sobre la factura{periodo} "
+        resumen=f"Emitir una nota de crédito del {_cifra(tramo)} %{monto} sobre la factura{periodo} "
         f"para {parametros['cliente']}.",
         motivo="Registrar un crédito tiene efecto en la facturación del cliente: requiere aprobación humana.",
         parametros=parametros,
@@ -245,6 +245,7 @@ def crear_nodo_ejecutar_accion(registro: RegistroCreditos) -> Any:
             return {"respuesta_final": f"{respuesta}\n\nLa nota de crédito no se emitió: la rechazó quien revisó.{comentario}"}
         clave = str(config.get("configurable", {}).get("thread_id", "sin-hilo"))
         id_nota = await registro.registrar(clave, accion, decision)
-        return {"nota_credito": id_nota, "respuesta_final": f"{respuesta}\n\nNota de crédito {id_nota} registrada: {accion.resumen}"}
+        detalle = accion.resumen.removeprefix("Emitir una nota de crédito del ")
+        return {"nota_credito": id_nota, "respuesta_final": f"{respuesta}\n\nNota de crédito {id_nota} registrada: {detalle}"}
 
     return ejecutar_accion
