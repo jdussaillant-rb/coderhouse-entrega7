@@ -103,7 +103,7 @@ def test_env_example_anuncia_los_defaults_reales() -> None:
     s = Settings()
     for campo in Settings.model_fields:
         valor = getattr(s, campo)
-        anunciado = f"{int(valor)}" if isinstance(valor, float) and valor.is_integer() else str(valor)
+        anunciado = f"{int(valor)}" if isinstance(valor, float) and valor.is_integer() else str(valor) or "vacío"
         assert f"(default: {anunciado})" in texto, campo
 
 

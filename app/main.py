@@ -10,17 +10,19 @@ modelo, así que no bloquean el event loop. El trabajo pesado lo hace el worker
 
 - ``POST /tasks`` → 202 con ``job_id`` (la tarea queda PENDING en la cola).
 - ``GET /tasks/{job_id}`` → estado, respuesta, ruta del grafo, acción pendiente, error.
-- ``POST /tasks/{job_id}/approve`` → decisión humana sobre la acción crítica (solo en WAITING_APPROVAL).
+- ``POST /tasks/{job_id}/approve`` → decisión humana sobre la acción crítica (solo en WAITING_APPROVAL;
+  con ``APROBACION_TOKEN`` definido exige el header ``X-Revisor-Token``).
 - ``GET /health`` → 200 si Redis responde.
 """
 
 from __future__ import annotations
 
 import logging
+import secrets
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from redis.asyncio import Redis
@@ -54,6 +56,9 @@ def crear_app(settings: Settings | None = None, redis: Redis | None = None) -> F
         config = settings or Settings.from_env()
         cliente = redis or Redis.from_url(config.redis_url, decode_responses=True)
         app.state.almacen = AlmacenTrabajos(cliente, config.job_ttl_s)
+        app.state.aprobacion_token = config.aprobacion_token
+        if not config.aprobacion_token:
+            logger.warning("APROBACION_TOKEN vacío: cualquiera que llegue a la API puede aprobar acciones críticas.")
         try:
             yield
         finally:
@@ -68,11 +73,17 @@ def crear_app(settings: Settings | None = None, redis: Redis | None = None) -> F
     )
     if redis is not None:  # sin lifespan (por ejemplo, en un test) igual hay almacén
         app.state.almacen = AlmacenTrabajos(redis, (settings or Settings()).job_ttl_s)
+        app.state.aprobacion_token = (settings or Settings()).aprobacion_token
 
     @app.exception_handler(RedisError)
     async def redis_caido(request: Request, exc: RedisError) -> JSONResponse:
         logger.error("Error de Redis en %s %s: %s", request.method, request.url.path, exc)
         return JSONResponse(status_code=503, content={"detail": MENSAJE_REDIS_CAIDO})
+
+    def exigir_revisor(request: Request, x_revisor_token: str = Header(default="")) -> None:
+        esperado: str = request.app.state.aprobacion_token
+        if esperado and not secrets.compare_digest(x_revisor_token.encode(), esperado.encode()):
+            raise HTTPException(403, "Falta el token de revisor (header X-Revisor-Token) o no es válido.")
 
     def almacen(request: Request) -> AlmacenTrabajos:
         resultado: AlmacenTrabajos = request.app.state.almacen
@@ -93,7 +104,7 @@ def crear_app(settings: Settings | None = None, redis: Redis | None = None) -> F
             raise HTTPException(404, f"No existe el trabajo {job_id} (o ya venció).")
         return trabajo
 
-    @app.post("/tasks/{job_id}/approve", status_code=202, response_model=Trabajo)
+    @app.post("/tasks/{job_id}/approve", status_code=202, response_model=Trabajo, dependencies=[Depends(exigir_revisor)])
     async def aprobar(job_id: str, decision: DecisionHumana, almacen: AlmacenTrabajos = Depends(almacen)) -> Trabajo:
         reanudar = Mensaje(job_id=job_id, tipo="reanudar", decision=decision.model_dump())
         try:

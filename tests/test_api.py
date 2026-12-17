@@ -108,3 +108,15 @@ async def test_redis_caido_503_sin_traceback() -> None:
         for respuesta in (await c.get("/health"), await c.post("/tasks", json={"consulta": "Hola"}), await c.get("/tasks/x")):
             assert respuesta.status_code == 503
             assert respuesta.json() == {"detail": "No se pudo conectar con Redis: revisa REDIS_URL y que el servicio esté arriba."}
+
+
+async def test_approve_con_token_exige_el_header(redis: FakeAsyncRedis) -> None:
+    app = crear_app(Settings(aprobacion_token="secreto"), redis=redis)
+    job_id = await _crear_esperando(redis)
+    async with AsyncClient(transport=ASGITransport(app), base_url="http://test") as c:
+        sin = await c.post(f"/tasks/{job_id}/approve", json={"aprobado": True})
+        mal = await c.post(f"/tasks/{job_id}/approve", json={"aprobado": True}, headers={"X-Revisor-Token": "otro"})
+        assert (sin.status_code, mal.status_code) == (403, 403) and await redis.llen(COLA) == 0
+        ok = await c.post(f"/tasks/{job_id}/approve", json={"aprobado": True}, headers={"X-Revisor-Token": "secreto"})
+        assert ok.status_code == 202 and await redis.llen(COLA) == 1
+        assert (await c.post("/tasks", json={"consulta": "Hola"})).status_code == 202  # encolar no pide token

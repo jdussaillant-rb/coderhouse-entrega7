@@ -34,6 +34,7 @@ VARIABLES_DE_ENTORNO: dict[str, str] = {
     "PHOENIX_PROJECT_NAME": "phoenix_proyecto",
     "WORKER_CONCURRENCIA": "worker_concurrencia",
     "JOB_TTL_S": "job_ttl_s",
+    "APROBACION_TOKEN": "aprobacion_token",
 }
 
 
@@ -79,6 +80,9 @@ class Settings(BaseModel):
     worker_concurrencia: int = Field(default=5, ge=1, le=20)
     # Cuánto viven en Redis un trabajo y sus checkpoints desde la última escritura.
     job_ttl_s: int = Field(default=7 * 24 * 3600, ge=60)
+    # Si se define, POST /tasks/{id}/approve exige el header X-Revisor-Token con este valor,
+    # así quien encola una tarea no puede aprobar su propia acción crítica. Vacío = sin control.
+    aprobacion_token: str = Field(default="", repr=False)
 
     @classmethod
     def from_env(cls, **overrides: Any) -> Settings:
