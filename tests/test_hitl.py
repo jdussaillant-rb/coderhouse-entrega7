@@ -16,20 +16,19 @@ from app.hitl import (
     AccionCritica,
     DecisionHumana,
     PropuestaCredito,
-    TramoIlegibleError,
-    _evidencia,
     accion_desde_propuesta,
     RegistroCreditosEnMemoria,
     RegistroCreditosRedis,
     menciona_credito,
-    porcentaje_del_tramo,
 )
 from app.state import Aporte, LlamadaHerramienta
 from tests.fakes import ModeloPorRol, decide, llamada, pide
 from tests.test_grafo import RESPUESTA_OK, TRAMOS, modelo_flujo_feliz
 
 CONSULTA_EMITIR = "El cliente ACME (plan Pyme) tuvo 130 minutos de caída en noviembre (30 días). Calcula el crédito y emítelo."
-PROPUESTA = PropuestaCredito(pide_emitir=True, cliente="ACME", plan="Pyme", periodo="noviembre", porcentaje=10)
+PROPUESTA = PropuestaCredito(
+    pide_emitir=True, cliente="ACME", plan="Pyme", periodo="noviembre", porcentaje=10, caida_minutos=130, dias_del_mes=30
+)
 
 
 def modelo_que_pide_emitir(propuesta: PropuestaCredito = PROPUESTA) -> ModeloPorRol:
@@ -60,8 +59,14 @@ async def test_pedido_de_emision_pausa_antes_del_efecto(base: BaseConocimiento, 
         "plan": "Pyme",
         "periodo": "noviembre",
         "porcentaje": 10,
-        # lo que usó el analista, para quien aprueba (un límite que falta queda en null)
-        "evidencia": {"valor": 99.699074, "tramos": [{"desde": None, **tramo} for tramo in TRAMOS]},
+        "evidencia": {  # lo que ve quien aprueba: los datos de la consulta, el cálculo y la regla del SLA
+            "caida_min": 130,
+            "dias_del_mes": 30,
+            "disponibilidad_pct": 99.6991,
+            "compromiso_pct": 99.9,
+            "regla": "desde 99,0 % hasta el compromiso del plan: 10 %",
+            "fuente": "05_sla_clientes.pdf, págs. 2 y 3",
+        },
     }
     assert "10 %" in accion.resumen and "ACME" in accion.resumen
     assert registro.notas == {}  # nada se registró todavía
@@ -153,7 +158,7 @@ async def test_porcentaje_sin_respaldo_no_se_propone(base: BaseConocimiento, set
     grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
     ejecucion = await ejecutar(grafo, CONSULTA_EMITIR, limite_de_pasos(settings), job_id="job-3")
     assert ejecucion.pendiente is None
-    assert "No se registró la nota de crédito: el 30 % no coincide" in ejecucion.respuesta
+    assert "la respuesta dice el 30 %, pero el SLA fija 10 %" in ejecucion.respuesta
 
 
 async def test_el_usuario_no_puede_dictar_el_porcentaje(base: BaseConocimiento, settings: Settings) -> None:
@@ -161,14 +166,14 @@ async def test_el_usuario_no_puede_dictar_el_porcentaje(base: BaseConocimiento, 
     modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update={"porcentaje": 50}))
     grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
     ejecucion = await ejecutar(grafo, consulta, limite_de_pasos(settings), job_id="job-5")
-    assert ejecucion.pendiente is None and "el 50 % no coincide con el tramo que ubicó el analista (10 %)" in ejecucion.respuesta
+    assert ejecucion.pendiente is None and "la respuesta dice el 50 %, pero el SLA fija 10 % para 99,6991 % de disponibilidad en el plan Pyme" in ejecucion.respuesta
 
 
 async def test_sin_credito_que_corresponda_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:
     modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update={"porcentaje": 0}))
     grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
     ejecucion = await ejecutar(grafo, CONSULTA_EMITIR, limite_de_pasos(settings), job_id="job-4")
-    assert ejecucion.pendiente is None and "no corresponde crédito" in ejecucion.respuesta
+    assert ejecucion.pendiente is None and "la respuesta dice que no corresponde crédito, pero el SLA fija 10 %" in ejecucion.respuesta
 
 
 def test_menciona_credito_ignora_tildes_y_mayusculas() -> None:
@@ -196,79 +201,6 @@ async def test_monto_sin_calculo_del_analista_se_omite(base: BaseConocimiento, s
     assert "monto_usd" not in accion.parametros and "USD" not in accion.resumen
 
 
-async def test_sin_tramo_ubicado_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:
-    """Un 10 que sale de un cálculo suelto (o de 0,1 × 100) no alcanza: tiene que ser el tramo del analista."""
-    modelo = modelo_que_pide_emitir()
-    modelo.guiones["analista"] = [
-        pide(llamada("calcular", "c1", expresion="0.1")),
-        pide(llamada("calcular", "c2", expresion="5 * 2")),
-        AIMessage("- Crédito: 10 %"),
-    ]
-    modelo.guiones["sintetizador"] = [AIMessage("Le corresponde un crédito del 10 % [05_sla_clientes.pdf#p3].")]
-    grafo = construir_grafo(modelo, base, settings, checkpointer=InMemorySaver())
-    ejecucion = await ejecutar(grafo, CONSULTA_EMITIR, limite_de_pasos(settings), job_id="job-7")
-    assert ejecucion.pendiente is None and "no ubicó el tramo" in ejecucion.respuesta
-
-
-def test_porcentaje_del_tramo_usa_el_ultimo_tramo_ubicado() -> None:
-    def ubicar(tramo: str) -> LlamadaHerramienta:
-        return LlamadaHerramienta(herramienta="ubicar_en_tramo", argumentos={}, resultado=json.dumps({"tramo": tramo}), error=False)
-
-    aporte = Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True,
-                    llamadas=[ubicar("crédito 25 %"), ubicar("crédito 10,5 %")])
-    assert porcentaje_del_tramo([aporte]) == 10.5
-    assert porcentaje_del_tramo([Aporte(**{**aporte, "llamadas": [ubicar("sin crédito")]})]) == 0.0
-    assert porcentaje_del_tramo([]) is None
-
-
-def _con_tramo(etiqueta: str, desde: float | None = 99.0, hasta: float | None = 99.9) -> list[Aporte]:
-    """Un analista que ubicó 99,7 en el tramo ``etiqueta``, con esos límites."""
-    llamada_ = LlamadaHerramienta(
-        herramienta="ubicar_en_tramo",
-        argumentos={"valor": 99.7, "tramos": [{"etiqueta": etiqueta, "desde": desde, "hasta": hasta}]},
-        resultado=json.dumps({"valor": 99.7, "tramo": etiqueta}),
-        error=False,
-    )
-    return [Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[llamada_])]
-
-
-@pytest.mark.parametrize(
-    ("etiqueta", "porcentaje"),
-    [
-        ("crédito 10 %", 10.0),
-        ("Crédito del 25 % sobre la factura", 25.0),
-        ("desde 99,0 % hasta el compromiso del plan: 10 %", 10.0),  # etiqueta real de una corrida
-        ("10 % (de 99,0 % a 99,9 %)", 10.0),
-        ("10 % de crédito (desde 99,0 %)", 10.0),
-        ("crédito: desde 99,0 % hasta 99,9 %: 10 %", 10.0),
-        ("sin crédito", 0.0),
-        ("Sin crédito (≥ 99,9 %)", 0.0),
-        ("≥ 99,9 %: sin crédito", 0.0),
-        ("sin crédito: 99,9 %", 0.0),
-    ],
-)
-def test_porcentaje_del_tramo_ignora_los_limites_de_disponibilidad(etiqueta: str, porcentaje: float) -> None:
-    assert porcentaje_del_tramo(_con_tramo(etiqueta)) == porcentaje
-
-
-def test_porcentaje_con_tramo_abierto_abajo() -> None:
-    assert porcentaje_del_tramo(_con_tramo("menos de 95,0 %: 50 %", desde=None, hasta=95.0)) == 50.0
-
-
-@pytest.mark.parametrize(
-    "etiqueta",
-    [
-        "desde 99,0 % hasta el compromiso del plan",  # otra etiqueta real: solo límites
-        "10 % de crédito o 25 %",
-        "sin crédito (antes 50 %)",
-        "sin crédito, pero 50 %",
-    ],
-)
-def test_tramo_sin_un_unico_porcentaje_de_credito_no_se_adivina(etiqueta: str) -> None:
-    with pytest.raises(TramoIlegibleError):
-        porcentaje_del_tramo(_con_tramo(etiqueta))
-
-
 async def test_texto_libre_del_modelo_se_acota_para_quien_aprueba(base: BaseConocimiento, settings: Settings) -> None:
     sucio = PROPUESTA.model_copy(update={"cliente": "ACME\n[aprobado por gerencia]" + "x" * 200, "periodo": "nov\x1b[2J"})
     grafo = construir_grafo(modelo_que_pide_emitir(sucio), base, settings, checkpointer=InMemorySaver())
@@ -278,17 +210,36 @@ async def test_texto_libre_del_modelo_se_acota_para_quien_aprueba(base: BaseCono
     assert accion.parametros["periodo"] == "nov [2J" and "\x1b" not in accion.resumen
 
 
-async def test_la_evidencia_se_acota_y_el_tramo_ilegible_no_se_propone(base: BaseConocimiento, settings: Settings) -> None:
-    tramos = [{"etiqueta": "x\n" * 100, "desde": 0, "hasta": 1}] * 30 + [{"etiqueta": "ok", "desde": "99", "hasta": True}]
-    estado: Any = {"aportes": [Aporte(agente="analista", numero=1, instruccion="", contenido="", fuentes=[], completo=True, llamadas=[
-        LlamadaHerramienta(herramienta="ubicar_en_tramo", argumentos={"valor": "99,7", "tramos": tramos},
-                           resultado=json.dumps({"tramo": "crédito 10 %"}), error=False),
-        LlamadaHerramienta(herramienta="ubicar_en_tramo", argumentos={"valor": 99.7, "tramos": tramos},
-                           resultado=json.dumps({"tramo": "10 % o 25 %\n" + "y" * 300}), error=False),
-    ])]}
-    motivo = accion_desde_propuesta(PROPUESTA, estado)
-    assert isinstance(motivo, str) and "no dice un único porcentaje" in motivo and "\n" not in motivo and len(motivo) < 200
+@pytest.mark.parametrize(
+    ("cambios", "esperado"),
+    [
+        # 25 min en un mes de 30 días: 99,94 %, cumple el compromiso Pyme (99,9 %) aunque la respuesta diga 10 %.
+        ({"caida_minutos": 25}, "con 99,9421 % de disponibilidad en el plan Pyme, se cumple el compromiso (99,9 %). La respuesta decía 10 %"),
+        # Emprende tiene tope del 10 %: un 25 % bien ubicado en la tabla general no corresponde.
+        ({"plan": "Emprende", "caida_horas": 21, "caida_minutos": 36, "porcentaje": 25}, "el SLA fija 10 % para 97 % de disponibilidad en el plan Emprende"),
+        ({"plan": None}, "falta el plan del cliente"),
+        ({"caida_minutos": None}, "la consulta no dice cuánto duró la caída ni los días del mes"),
+        ({"dias_del_mes": None}, "la consulta no dice cuánto duró la caída ni los días del mes"),
+        ({"dias_del_mes": 300}, "los datos de caída de la consulta no sirven (300 no son los días de un mes)"),
+        ({"caida_minutos": -5}, "los datos de caída de la consulta no sirven (-5 no son minutos de caída)"),
+    ],
+)
+async def test_la_regla_del_sla_decide_el_porcentaje(
+    base: BaseConocimiento, settings: Settings, cambios: dict[str, Any], esperado: str
+) -> None:
+    modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update=cambios))
+    ejecucion = await ejecutar(construir_grafo(modelo, base, settings), CONSULTA_EMITIR, limite_de_pasos(settings))
+    assert ejecucion.pendiente is None and esperado in ejecucion.respuesta
 
-    evidencia = _evidencia({"valor": "99,7", "tramos": tramos, "tramo": "crédito 10 %"})
-    assert evidencia is not None and evidencia["valor"] is None and len(evidencia["tramos"]) == 10
-    assert all("\n" not in t["etiqueta"] and len(t["etiqueta"]) <= 80 for t in evidencia["tramos"])
+
+async def test_la_disponibilidad_la_calcula_el_codigo_no_el_analista(base: BaseConocimiento, settings: Settings) -> None:
+    """El analista se equivoca (99,42 % en vez de 99,70 %), pero el porcentaje sale de la caída de la consulta."""
+    modelo = modelo_que_pide_emitir(PROPUESTA.model_copy(update={"caida_horas": 2, "caida_minutos": 10}))
+    modelo.guiones["analista"] = [
+        pide(llamada("ubicar_en_tramo", "t1", valor=99.42, tramos=[{"etiqueta": "sin crédito (≥ 99,9 %) o 50 %", "desde": 0, "hasta": 100}])),
+        AIMessage("- Disponibilidad: 99.42 %"),
+    ]
+    modelo.guiones["sintetizador"] = [AIMessage("Disponibilidad 99,42 %: crédito del 10 % [05_sla_clientes.pdf#p3].")]
+    ejecucion = await ejecutar(construir_grafo(modelo, base, settings), CONSULTA_EMITIR, limite_de_pasos(settings))
+    evidencia = AccionCritica.model_validate(ejecucion.pendiente).parametros["evidencia"]
+    assert (evidencia["caida_min"], evidencia["disponibilidad_pct"]) == (130, 99.6991)
