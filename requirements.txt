@@ -13,3 +13,8 @@ pydantic>=2.14,<3
 python-dotenv>=1.2,<2
 # Estado de trabajos, cola y checkpoints de LangGraph (Redis 8 trae JSON y Query Engine, que pide RedisSaver).
 redis[hiredis]>=8.2,<9
+# Checkpoints de LangGraph en Redis (AsyncRedisSaver).
+langgraph-checkpoint-redis>=0.7,<1
+# Trazas hacia Arize Phoenix: OpenTelemetry + instrumentación OpenInference de LangChain/LangGraph.
+arize-phoenix-otel>=0.17,<1
+openinference-instrumentation-langchain>=0.1.94,<1
