@@ -7,3 +7,5 @@ mypy>=2.4,<3
 httpx2>=2.18,<3
 # Redis en memoria para los tests (sin servidor).
 fakeredis>=2.41,<3
+# Cliente HTTP para probar la API en proceso (ASGITransport).
+httpx>=0.29,<1
