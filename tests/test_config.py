@@ -23,6 +23,32 @@ def test_defaults() -> None:
     assert settings.max_delegaciones == 5 and settings.vectorstore_dir == Path("vectorstore")
 
 
+def test_defaults_de_la_api() -> None:
+    settings = Settings.from_env()
+    assert settings.redis_url == "redis://localhost:6379/0"
+    assert (settings.trazas_activas, settings.phoenix_endpoint) == (True, "http://localhost:6006")
+    assert settings.phoenix_proyecto == "orquestador-pe7"
+    assert (settings.worker_concurrencia, settings.job_ttl_s) == (5, 7 * 24 * 3600)
+
+
+def test_variables_de_la_api(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REDIS_URL", "redis://redis:6379/1")
+    monkeypatch.setenv("TRAZAS_ACTIVAS", "false")
+    monkeypatch.setenv("WORKER_CONCURRENCIA", "8")
+    settings = Settings.from_env()
+    assert (settings.redis_url, settings.trazas_activas, settings.worker_concurrencia) == ("redis://redis:6379/1", False, 8)
+
+
+@pytest.mark.parametrize(
+    ("variable", "valor"),
+    [("WORKER_CONCURRENCIA", "0"), ("WORKER_CONCURRENCIA", "50"), ("JOB_TTL_S", "10"), ("REDIS_URL", "localhost:6379")],
+)
+def test_variables_de_la_api_invalidas(monkeypatch: pytest.MonkeyPatch, variable: str, valor: str) -> None:
+    monkeypatch.setenv(variable, valor)
+    with pytest.raises(ConfiguracionInvalidaError, match=variable):
+        Settings.from_env()
+
+
 def test_variables_de_entorno_vacias_y_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ORQ_MAX_DELEGACIONES", "3")
     monkeypatch.setenv("LLM_MODEL", "  ")

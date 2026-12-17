@@ -27,6 +27,12 @@ VARIABLES_DE_ENTORNO: dict[str, str] = {
     "ORQ_MAX_DELEGACIONES": "max_delegaciones",
     "ORQ_MAX_INTENTOS_SINTESIS": "max_intentos_sintesis",
     "ESPECIALISTA_MAX_PASOS": "especialista_max_pasos",
+    "REDIS_URL": "redis_url",
+    "TRAZAS_ACTIVAS": "trazas_activas",
+    "PHOENIX_COLLECTOR_ENDPOINT": "phoenix_endpoint",
+    "PHOENIX_PROJECT_NAME": "phoenix_proyecto",
+    "WORKER_CONCURRENCIA": "worker_concurrencia",
+    "JOB_TTL_S": "job_ttl_s",
 }
 
 
@@ -60,6 +66,18 @@ class Settings(BaseModel):
     # modelo + herramienta usa 2 pasos, así que 16 permite 7 llamadas y la respuesta
     # (el analista hace una llamada por resultado intermedio y suele necesitar 6 o 7).
     especialista_max_pasos: int = Field(default=16, ge=3, le=30)
+
+    # --- API, worker y observabilidad (PE7) ---
+    # Redis guarda el estado de los trabajos, la cola y los checkpoints de LangGraph.
+    redis_url: str = Field(default="redis://localhost:6379/0", pattern=r"^rediss?://")
+    # Trazas hacia Arize Phoenix (OpenTelemetry + OpenInference). False = no se instrumenta.
+    trazas_activas: bool = True
+    phoenix_endpoint: str = Field(default="http://localhost:6006", pattern=r"^https?://")
+    phoenix_proyecto: str = Field(default="orquestador-pe7", min_length=1)
+    # Trabajos que el worker procesa a la vez (cada uno es una ejecución del grafo).
+    worker_concurrencia: int = Field(default=5, ge=1, le=20)
+    # Cuánto viven en Redis un trabajo y sus checkpoints desde la última escritura.
+    job_ttl_s: int = Field(default=7 * 24 * 3600, ge=60)
 
     @classmethod
     def from_env(cls, **overrides: Any) -> Settings:
